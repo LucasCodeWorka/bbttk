@@ -23,7 +23,7 @@ import { ProdutoImagensModal } from '@/components/pcp/ProdutoImagensModal';
 
 type LinhaComparativo = FilialComparativo & { proj?: ProjecaoFilial; bateMeta: boolean | null; debitoMeta: number | null; isTotal?: boolean };
 
-const AREA_GRAFICO_HORIZONTAL = 'h-[500px] overflow-y-auto';
+const AREA_GRAFICO_HORIZONTAL = 'h-[500px] overflow-y-auto pr-4';
 
 interface FiltroClientesDashboard {
   inicio: string;
