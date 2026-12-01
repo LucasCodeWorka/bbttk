@@ -156,6 +156,8 @@ export interface DashboardEstoqueGrade {
   tamanho: string;
   quantidade: number;
   valorCusto: number;
+  valorVarejo: number;
+  valorAtacado: number;
   custo: number | null;
   skus: number;
   saldos: DashboardEstoqueSaldoTipo[];
@@ -171,6 +173,8 @@ export interface DashboardEstoqueReferencia {
   status: string | null;
   quantidade: number;
   valorCusto: number;
+  valorVarejo: number;
+  valorAtacado: number;
   custo: number | null;
   skus: number;
   saldos: DashboardEstoqueSaldoTipo[];
@@ -187,6 +191,8 @@ export interface DashboardEstoqueResponse {
   total: {
     quantidade: number;
     valorCusto: number;
+    valorVarejo: number;
+    valorAtacado: number;
     skus: number;
     referencias: number;
     filiais: number;
@@ -288,7 +294,11 @@ export interface RelatorioBaseFiltro {
   page?: number;
   pageSize?: number;
   agruparPorCorSalva?: boolean;
+  // Lista so as referencias com SKU em alerta de preco (cards da Visao Geral).
+  alertaPreco?: RelatorioBaseAlertaPreco;
 }
+
+export type RelatorioBaseAlertaPreco = 'preco_custo' | 'markup_fora';
 
 export interface RelatorioBaseColunaFilial {
   giro: number;
@@ -337,6 +347,7 @@ export interface RelatorioBaseCorRow {
   coresOriginais: number;
   totalSkus: number;
   custo: number | null;
+  pdvAtual: number | null;
   pdvRealVar: number | null;
   markupVar: number | null;
   pdvRealAta: number | null;
@@ -411,10 +422,14 @@ export interface RelatorioBaseResponse {
     categoria: RelatorioBaseMatrizLinha[];
     genero: RelatorioBaseMatrizLinha[];
     status: RelatorioBaseMatrizLinha[];
+    colecao: RelatorioBaseMatrizLinha[];
   };
   pagination: { page: number; pageSize: number; totalReferencias: number; totalPages: number };
   colunas: { branchCode: number; label: string }[];
   rows: RelatorioBaseReferenciaRow[];
+  // PDV ATUAL troca pelo preco promocional do TOTVS (foto sincronizada em
+  // sincronizadoEm). aplicado=false: posicao anterior a foto, mostra a tabela.
+  precosPromocionais?: { sincronizadoEm: string | null; aplicado: boolean; skusEmPromocao: number };
 }
 
 export interface RelatorioBaseKpisExtra {
@@ -444,6 +459,11 @@ export interface RelatorioBaseKpisExtra {
     renovavel: RelatorioBaseRupturaLinhaKpi;
   };
   statusBreakdown: { status: string; estTt: number; percent: number }[];
+  // Contagem sobre todo o recorte filtrado (nao so a pagina carregada).
+  alertasPreco?: {
+    precoAbaixoCusto: { skus: number; referencias: number };
+    markupFora: { skus: number; referencias: number };
+  };
 }
 
 export interface RelatorioBaseEstoqueAtivos {
@@ -465,8 +485,7 @@ export interface RelatorioBaseRupturaLinhaKpi {
   percent: number;
 }
 
-export interface RelatorioBaseMatrizLinha {
-  label: string;
+export interface RelatorioBaseMatrizValores {
   estoqueVarejo: number;
   estoqueAtacado: number;
   estoqueTotal: number;
@@ -477,6 +496,18 @@ export interface RelatorioBaseMatrizLinha {
   coberturaVarejo: number | null;
   coberturaAtacado: number | null;
   coberturaGeral: number | null;
+}
+
+export interface RelatorioBaseMatrizReferencia extends RelatorioBaseMatrizValores {
+  referenceCode: string;
+  descricao: string;
+  statusOriginais: string[];
+  estTt: number;
+}
+
+export interface RelatorioBaseMatrizLinha extends RelatorioBaseMatrizValores {
+  referencias?: RelatorioBaseMatrizReferencia[];
+  label: string;
 }
 
 export interface RelatorioBaseFiltrosResponse {
@@ -506,6 +537,7 @@ function relatorioBaseParams(filtro: RelatorioBaseFiltro) {
     if (filtro.pageSize) params.set('pageSize', String(filtro.pageSize));
     if (filtro.agruparPorCorSalva) params.set('agruparPorCorSalva', 'true');
     if (filtro.incluirComparativoAnoAnterior === false) params.set('incluirComparativoAnoAnterior', 'false');
+    if (filtro.alertaPreco) params.set('alertaPreco', filtro.alertaPreco);
     appendList(params, 'branches', filtro.branches);
     appendList(params, 'categoria', filtro.categoria);
     appendList(params, 'linha', filtro.linha);
@@ -525,9 +557,47 @@ export const relatorioBaseApi = {
     return fetchPcpApi<RelatorioBaseComparativo>(`/api/pcp/relatorio-base/comparativo-ano-anterior?${query}`, { token, signal });
   },
 
+  getRupturaItens: (token: string, filtro: RelatorioBaseFiltro, signal?: AbortSignal) => {
+    const query = relatorioBaseParams(filtro);
+    return fetchPcpApi<RupturaItensResponse>(`/api/pcp/relatorio-base/ruptura-itens?${query}`, { token, signal });
+  },
+
   getFiltrosRelatorioBase: (token: string) =>
     fetchPcpApi<RelatorioBaseFiltrosResponse>('/api/pcp/relatorio-base/filtros', { token }),
 };
+
+// Relacao dos itens da ruptura (botao do card da Visao Geral). Base: Basico/Renovavel
+// ATIVO que ja tiveram entrada e venderam nos ultimos 12 meses.
+export interface RupturaItemSku {
+  productSku: string;
+  cor: string;
+  tamanho: string;
+  estoque: number;
+  emRuptura: boolean;
+  ultimaVenda: string | null;
+  venda12m: number;
+  ultimaEntrada: string | null;
+}
+
+export interface RupturaItemReferencia {
+  referencia: string;
+  nome: string;
+  linha: string;
+  productCode: number | null;
+  skusBase: number;
+  skusRuptura: number;
+  percent: number;
+  venda12m: number;
+  ultimaVenda: string | null;
+  skus: RupturaItemSku[];
+}
+
+export interface RupturaItensResponse {
+  dataPosicao: string;
+  referencias: RupturaItemReferencia[];
+  totalSkusBase: number;
+  totalSkusRuptura: number;
+}
 
 // ---- Visao Geral (indicadores extra, reusados de Analise de Grade/Estoque Sem
 // Giro/Curva ABC - ver apps/pcp-api/src/services/visaoGeral.service.ts) ----

@@ -1,8 +1,28 @@
 import { Router, Request, Response } from 'express';
 import * as produtosService from '../services/produtos.service.js';
 import { authMiddleware, moduleAccess } from '../middleware/auth.middleware.js';
+import { getProdutoImagens, ProdutoImagensError } from '../services/produtoImagens.service.js';
 
 const router = Router();
+
+// Fotos sao usadas no PCP (Visao Geral) e no Comercial (Top Produtos do Dashboard): rota
+// registrada ANTES do router.use, com permissao propria, pra quem so tem o Comercial
+// conseguir abrir a foto. As demais rotas deste arquivo continuam so pro modulo pcp.
+router.get('/produtos/:productCode/imagens', authMiddleware, moduleAccess('pcp', 'pcp_servico', 'comercial'), async (req: Request, res: Response) => {
+  const value = req.params.productCode;
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) > 2147483647) {
+    res.status(400).json({ error: 'Código de produto inválido.' });
+    return;
+  }
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    res.json(await getProdutoImagens(Number(value)));
+  } catch (error) {
+    res.status(error instanceof ProdutoImagensError ? error.statusCode : 502).json({
+      error: error instanceof ProdutoImagensError ? error.message : 'Não foi possível carregar as fotos no momento.',
+    });
+  }
+});
 
 router.use(authMiddleware, moduleAccess('pcp'));
 

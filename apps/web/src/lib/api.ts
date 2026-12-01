@@ -98,6 +98,12 @@ function joinQuery(...parts: string[]): string {
 }
 
 export const vendasApi = {
+  getClientesPeriodo: (token: string, inicio: string, fim: string, branchCodes?: number[], produtoFiltro?: ProdutoFiltro, diasExcluidos?: string[]) =>
+    fetchApi<ClientesPeriodoResponse>(
+      `/api/vendas/clientes/periodo/${inicio}/${fim}${joinQuery(branchesQuery(branchCodes), produtoFiltroQuery(produtoFiltro), diasExcluidosQuery(diasExcluidos))}`,
+      { token }
+    ),
+
   getPeriodo: (inicio: string, fim: string, branchCodes?: number[], produtoFiltro?: ProdutoFiltro, diasExcluidos?: string[]) =>
     fetchApi<VendasResponse>(
       `/api/vendas/periodo/${inicio}/${fim}${joinQuery(branchesQuery(branchCodes), produtoFiltroQuery(produtoFiltro), diasExcluidosQuery(diasExcluidos))}`
@@ -189,7 +195,15 @@ async function uploadFile<T>(endpoint: string, token: string, file: File): Promi
 }
 
 // Produtos
+export interface ProdutoImagensResponse {
+  productCode: number;
+  images: { imageCode: number; imageName: string; imageDescription: string | null;
+    typeImageCode: string | null; typeImageName: string | null; mimeType: string; base64: string }[];
+}
+
 export const produtosApi = {
+  getImagens: (token: string, productCode: number, signal?: AbortSignal) =>
+    fetchApi<ProdutoImagensResponse>(`/api/produtos/${productCode}/imagens`, { token, signal }),
   getCores: (token: string, tipo?: string, grupoId?: number) => {
     const params = new URLSearchParams();
     if (tipo) params.set('tipo', tipo);
@@ -326,6 +340,16 @@ export interface PcpCorteMinimoSkuItem {
   corteMinimo: number;
 }
 
+// Foto do preco promocional vigente (PDV ATUAL do Relatorio Base).
+export interface PcpPrecosPromocionaisSyncJob {
+  status: 'running' | 'done' | 'error';
+  startedAt: string;
+  finishedAt?: string;
+  progress: { chunkIndex: number; totalChunks: number; page: number; produtosLidos: number; promocoes: number } | null;
+  resultado?: { branchCode: number; produtos: number; promocoes: number; duracaoMs: number };
+  erro?: string;
+}
+
 export interface PcpCustoPrecoSyncJob {
   status: 'running' | 'done' | 'error';
   startedAt: string;
@@ -356,6 +380,12 @@ export const pcpConfigApi = {
 
   getStatusSincronizacaoCustosPrecos: (token: string) =>
     fetchApi<{ job: PcpCustoPrecoSyncJob | null }>('/api/pcp-config/sincronizar-custos-precos/status', { token }),
+
+  sincronizarPrecosPromocionais: (token: string) =>
+    fetchApi<{ jaEmAndamento: boolean }>('/api/pcp-config/sincronizar-precos-promocionais', { token, method: 'POST' }),
+
+  getStatusSincronizacaoPrecosPromocionais: (token: string) =>
+    fetchApi<{ job: PcpPrecosPromocionaisSyncJob | null }>('/api/pcp-config/sincronizar-precos-promocionais/status', { token }),
 
   sincronizarEmProducao: (token: string) =>
     fetchApi<{ ordens: number; linhas: number }>('/api/pcp-config/sincronizar-em-producao', { token, method: 'POST' }),
@@ -581,6 +611,20 @@ export interface VendasResponse {
   };
 }
 
+export interface ClienteMovimentoPeriodo {
+  tipo: 'compra' | 'devolucao';
+  codigo: string; nome: string; telefone: string | null; email: string | null;
+  cidade: string | null; uf: string | null; branchCode: number; loja: string;
+  movimentos: number; pecas: number; valor: number; ticketMedio: number | null;
+  primeiroMovimento: string | null; ultimoMovimento: string | null;
+}
+
+export interface ClientesPeriodoResponse {
+  periodo: { inicio: string; fim: string };
+  compras: ClienteMovimentoPeriodo[];
+  devolucoes: ClienteMovimentoPeriodo[];
+}
+
 export interface VendasDiariasResponse {
   periodo: { inicio: string; fim: string };
   dados: {
@@ -620,6 +664,8 @@ export interface VendedorPorFilial {
   seller_code: number;
   seller_name: string;
   faturamento: number;
+  // Vendedor GERAL do TOTVS (50): recebe o restante da meta da loja.
+  is_geral?: boolean;
 }
 
 export interface VendedoresPorFilialResponse {
@@ -644,11 +690,20 @@ export interface Produto {
   nome: string;
   quantidade: number;
   valor: number;
+  productCode: number | null;
+}
+
+// Estoque fisico de hoje (stock_code 1) por referencia e filial aberta.
+export interface EstoqueReferencias {
+  filiais: { branchCode: number; label: string }[];
+  porReferencia: Record<string, Record<number, number>>;
+  capturadoEm: string | null;
 }
 
 export interface TopProdutosResponse {
   periodo: { inicio: string; fim: string };
   produtos: Produto[];
+  estoque?: EstoqueReferencias;
 }
 
 export interface FilialComparativo {

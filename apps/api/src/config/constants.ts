@@ -25,7 +25,8 @@ export const EXCLUDED_BRANCH_CODES = new Set<number>([]);
 // seller_code que não representam uma vendedora de verdade - buckets genéricos do TOTVS
 // pra venda sem vendedor especifico atribuido (1 = sem cadastro, "not_found" na API; 50 =
 // "GERAL"; 51 = "GERAL ONLINE", ja inativo). Excluidos das apuracoes individuais.
-// O dashboard mostra o GERAL por filial, abaixo das posicoes individuais.
+// No cadastro de metas, o GERAL recebe a sobra da meta da loja.
+// No dashboard, aparece por filial abaixo das posicoes individuais.
 export const GERAL_SELLER_CODE = 50;
 export const EXCLUDED_SELLER_CODES = new Set<number>([1, GERAL_SELLER_CODE, 51]);
 

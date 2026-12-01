@@ -8,6 +8,7 @@ import { ClassificacaoMultiSelect } from '@/components/ui/ClassificacaoMultiSele
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { Button } from '@/components/ui/Button';
+import { useToast } from '@/components/ui/Toast';
 import { KPICard } from '@/components/dashboard/KPICard';
 import { LineChart } from '@/components/charts/LineChart';
 import { BarChart } from '@/components/charts/BarChart';
@@ -15,11 +16,22 @@ import { Table, TableHead, TableBody, TableRow, TableCell } from '@/components/u
 import { Badge, VariationBadge } from '@/components/ui/Badge';
 import { LoadingOverlay } from '@/components/ui/LoadingOverlay';
 import { vendasApi, VendasResponse, VendasDiariasResponse, ComparativoAnoResponse, VendedoresResponse, TopProdutosResponse, ProjecaoFiliaisResponse, FilialComparativo, ProjecaoFilial, ProdutoFiltro, ClassificacaoDimensao } from '@/lib/api';
-import { formatMoney, formatNumber, FABRICA_BRANCH_CODE, FABRICA_METADES, FILIAIS, getMonthStart, getToday, isMesUnico } from '@/lib/utils';
+import { formatDate, formatMoney, formatNumber, FABRICA_BRANCH_CODE, FABRICA_METADES, FILIAIS, getMonthStart, getToday, isMesUnico } from '@/lib/utils';
 import { exportMultiSheetExcel, ExcelColumn } from '@/lib/exportExcel';
 import { useAuth } from '@/contexts/AuthContext';
+import { ProdutoImagensModal } from '@/components/pcp/ProdutoImagensModal';
 
 type LinhaComparativo = FilialComparativo & { proj?: ProjecaoFilial; bateMeta: boolean | null; debitoMeta: number | null; isTotal?: boolean };
+
+const AREA_GRAFICO_HORIZONTAL = 'h-[500px] overflow-y-auto pr-4';
+
+interface FiltroClientesDashboard {
+  inicio: string;
+  fim: string;
+  branches?: number[];
+  produto: ProdutoFiltro;
+  diasExcluidos: string[];
+}
 
 const LOJA_LABELS: Record<number, string> = {
   1: '1 IGUAT.',
@@ -82,7 +94,8 @@ const SORT_GETTERS: Record<string, (f: LinhaComparativo) => number> = {
 };
 
 export default function DashboardPage() {
-  const { user } = useAuth();
+  const { user, token } = useAuth();
+  const { showToast } = useToast();
   const [isLoading, setIsLoading] = useState(true);
   const [dataInicio, setDataInicio] = useState(getMonthStart());
   const [dataFim, setDataFim] = useState(getToday());
@@ -96,7 +109,9 @@ export default function DashboardPage() {
   const [sortDirVendedores, setSortDirVendedores] = useState<'asc' | 'desc'>('desc');
   const [sortKeyProdutos, setSortKeyProdutos] = useState<string | null>(null);
   const [sortDirProdutos, setSortDirProdutos] = useState<'asc' | 'desc'>('desc');
+  const [fotosProduto, setFotosProduto] = useState<{ referencia: string; codigo: number | null } | null>(null);
   const [limiteRankingVendedores, setLimiteRankingVendedores] = useState<'10' | '20' | 'todos'>('10');
+  const [exibirGraficoVendedores, setExibirGraficoVendedores] = useState(false);
   const [graficoVendasModo, setGraficoVendasModo] = useState<'dia' | 'semana'>('dia');
   const comparativoScrollRef = useRef<HTMLDivElement>(null);
   const comparativoTopScrollRef = useRef<HTMLDivElement>(null);
@@ -134,13 +149,22 @@ export default function DashboardPage() {
   const [vendedores, setVendedores] = useState<VendedoresResponse | null>(null);
   const [produtos, setProdutos] = useState<TopProdutosResponse | null>(null);
   const [projecao, setProjecao] = useState<ProjecaoFiliaisResponse | null>(null);
+  const [filtroClientesCarregado, setFiltroClientesCarregado] = useState<FiltroClientesDashboard | null>(null);
+  const [exportandoClientes, setExportandoClientes] = useState(false);
 
   const mesUnico = isMesUnico(dataInicio, dataFim);
 
   const carregarDados = useCallback(async () => {
+    if (!user) return;
+    if (user.role !== 'admin' && user.branchCodes.length === 0) {
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     try {
-      const branchCodes = filiaisSelecionadas.length > 0 ? filiaisSelecionadas : undefined;
+      const branchCodes = filiaisSelecionadas.length > 0 ? filiaisSelecionadas
+        : user.role === 'admin' ? undefined
+          : user.branchCodes.flatMap(code => code === FABRICA_BRANCH_CODE ? [code, 2.3] : [code]);
       const granularidade = isMesUnico(dataInicio, dataFim) ? 'diario' : 'mensal';
 
       const [vendasRes, diariasRes, compRes, vendRes, prodRes, projRes] = await Promise.all([
@@ -157,6 +181,8 @@ export default function DashboardPage() {
       ]);
 
       setVendas(vendasRes);
+      setFiltroClientesCarregado({ inicio: dataInicio, fim: dataFim, branches: branchCodes,
+        produto: produtoFiltro, diasExcluidos });
       setVendasDiarias(diariasRes);
       setComparativo(compRes);
       setVendedores(vendRes);
@@ -167,7 +193,58 @@ export default function DashboardPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [dataInicio, dataFim, diasExcluidos, filiaisSelecionadas, produtoFiltro, graficoVendasModo]);
+  }, [dataInicio, dataFim, diasExcluidos, filiaisSelecionadas, produtoFiltro, graficoVendasModo, user]);
+
+  async function exportarClientes() {
+    if (!token || !filtroClientesCarregado || exportandoClientes) return;
+    const filtro = filtroClientesCarregado;
+    setExportandoClientes(true);
+    try {
+      const resposta = await vendasApi.getClientesPeriodo(token, filtro.inicio, filtro.fim,
+        filtro.branches, filtro.produto, filtro.diasExcluidos);
+      if (!resposta.compras.length && !resposta.devolucoes.length) {
+        showToast('Nenhum cliente encontrado para os filtros selecionados.', 'info');
+        return;
+      }
+      const identidade: ExcelColumn[] = [
+        { key: 'branchCode', header: 'Cód. Loja', width: 11, type: 'number' },
+        { key: 'loja', header: 'Loja', width: 22, type: 'text' },
+        { key: 'codigo', header: 'Código Cliente', width: 16, type: 'text' },
+        { key: 'nome', header: 'Nome do cliente', width: 38, type: 'text' },
+        { key: 'telefone', header: 'Telefone', width: 20, type: 'text' },
+        { key: 'email', header: 'E-mail', width: 35, type: 'text' },
+        { key: 'cidade', header: 'Cidade', width: 22, type: 'text' },
+        { key: 'uf', header: 'UF', width: 6, type: 'text' },
+      ];
+      exportMultiSheetExcel(`clientes-dashboard-${filtro.inicio}-a-${filtro.fim}`, [
+        { sheetName: 'Compras', registros: resposta.compras },
+        { sheetName: 'Devoluções', registros: resposta.devolucoes },
+      ].map(({ sheetName, registros }) => {
+        const compra = sheetName === 'Compras';
+        return {
+          sheetName,
+          title: `Clientes por loja — ${sheetName} — ${formatDate(filtro.inicio)} a ${formatDate(filtro.fim)}`,
+          columns: [...identidade,
+            { key: 'movimentos', header: compra ? 'Quantidade de compras' : 'Quantidade de devoluções', width: 26, type: 'number' },
+            { key: 'pecas', header: compra ? 'Peças compradas' : 'Peças devolvidas', width: 19, type: 'number' },
+            { key: 'valor', header: compra ? 'Valor total de compras' : 'Valor devolvido', width: 24, type: 'currency' },
+            { key: 'ticketMedio', header: compra ? 'Ticket médio' : 'Valor médio por devolução', width: 28, type: 'currency' },
+            { key: 'primeiroMovimento', header: compra ? 'Primeira compra no período' : 'Primeira devolução no período', width: 31, type: 'text' },
+            { key: 'ultimoMovimento', header: compra ? 'Última compra no período' : 'Última devolução no período', width: 31, type: 'text' },
+          ] as ExcelColumn[],
+          data: registros.map(c => ({ ...c,
+            primeiroMovimento: c.primeiroMovimento ? formatDate(c.primeiroMovimento) : '',
+            ultimoMovimento: c.ultimoMovimento ? formatDate(c.ultimoMovimento) : '',
+          })),
+        };
+      }));
+    } catch (error) {
+      console.error('Erro ao exportar clientes:', error);
+      showToast('Não foi possível baixar o Excel de clientes. Tente novamente.', 'error');
+    } finally {
+      setExportandoClientes(false);
+    }
+  }
 
   useEffect(() => {
     carregarDados();
@@ -317,6 +394,12 @@ export default function DashboardPage() {
     };
   }, [vendedoresRanking]);
 
+  // Estoque fisico de hoje do Top Produtos (pedido da Gleici/Renata): por filial e total empresa.
+  const filiaisEstoque = produtos?.estoque?.filiais ?? [];
+  const estoqueReferencia = (referencia: string, filial: number) => produtos?.estoque?.porReferencia[referencia]?.[filial] ?? 0;
+  const estoqueTotalReferencia = (referencia: string) =>
+    Object.values(produtos?.estoque?.porReferencia[referencia] ?? {}).reduce((soma, qtd) => soma + qtd, 0);
+
   const produtosOrdenados = useMemo(() => {
     const lista = produtos?.produtos || [];
     if (!sortKeyProdutos) return lista;
@@ -346,7 +429,17 @@ export default function DashboardPage() {
           aVal = vendas?.total?.faturamento ? (a.valor / vendas.total.faturamento) * 100 : 0;
           bVal = vendas?.total?.faturamento ? (b.valor / vendas.total.faturamento) * 100 : 0;
           break;
+        case 'estoque_total':
+          aVal = estoqueTotalReferencia(a.referencia);
+          bVal = estoqueTotalReferencia(b.referencia);
+          break;
         default:
+          if (sortKeyProdutos.startsWith('estoque_')) {
+            const filial = Number(sortKeyProdutos.slice(8));
+            aVal = estoqueReferencia(a.referencia, filial);
+            bVal = estoqueReferencia(b.referencia, filial);
+            break;
+          }
           return 0;
       }
 
@@ -355,6 +448,7 @@ export default function DashboardPage() {
       }
       return ((aVal as number) - (bVal as number)) * (sortDirProdutos === 'asc' ? 1 : -1);
     });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [produtos, sortKeyProdutos, sortDirProdutos, vendas]);
   useEffect(() => {
     const tabela = comparativoScrollRef.current;
@@ -616,7 +710,7 @@ export default function DashboardPage() {
         tm: valorNumerico(f.atual.tm),
         tm_ant: valorNumerico(f.ano_anterior.tm),
         var_tm: f.isTotal ? '' : percentualNumerico(f.variacao.tm),
-        meta_dia: f.isTotal ? '' : valorNumerico(f.meta.meta_dia),
+        meta_dia: !f.isTotal && f.meta.meta_dia > 0 ? valorNumerico(f.meta.meta_dia) : '',
         pecas: f.atual.pecas,
         pecas_ant: f.ano_anterior.pecas,
         debito_meta: valorNumerico(f.debitoMeta),
@@ -702,13 +796,41 @@ export default function DashboardPage() {
       },
     ]);
   }
-  function ThSort({ label, sortKeyName, align = 'right' }: { label: string; sortKeyName: string; align?: 'left' | 'right' | 'center' }) {
+  function exportarTopProdutos() {
+    const lista = produtosOrdenados;
+    const colunas: ExcelColumn[] = [
+      { header: 'Referência', key: 'referencia', width: 18 },
+      { header: 'Produto', key: 'nome', width: 40 },
+      { header: 'Qtd vendida', key: 'quantidade', width: 12 },
+      { header: 'Valor', key: 'valor', width: 14 },
+      ...filiaisEstoque.map(f => ({ header: `Estoque ${f.label}`, key: `est_${f.branchCode}`, width: 10 })),
+      { header: 'Estoque total empresa', key: 'est_total', width: 14 },
+    ];
+    const dados = lista.map(p => ({
+      referencia: p.referencia, nome: p.nome, quantidade: p.quantidade, valor: p.valor,
+      ...Object.fromEntries(filiaisEstoque.map(f => [`est_${f.branchCode}`, estoqueReferencia(p.referencia, f.branchCode)])),
+      est_total: estoqueTotalReferencia(p.referencia),
+    }));
+    const totais = {
+      referencia: 'TOTAL', nome: '',
+      quantidade: lista.reduce((s, p) => s + p.quantidade, 0),
+      valor: Math.round(lista.reduce((s, p) => s + p.valor, 0) * 100) / 100,
+      ...Object.fromEntries(filiaisEstoque.map(f => [`est_${f.branchCode}`, lista.reduce((s, p) => s + estoqueReferencia(p.referencia, f.branchCode), 0)])),
+      est_total: lista.reduce((s, p) => s + estoqueTotalReferencia(p.referencia), 0),
+    };
+    exportMultiSheetExcel(`top-produtos-${dataInicio}-a-${dataFim}`, [
+      { sheetName: 'Top produtos', columns: colunas, data: dados, title: `Top Produtos - ${dataInicio} a ${dataFim} (estoque físico de hoje)`, totals: totais },
+    ]);
+  }
+
+  function ThSort({ label, sortKeyName, align = 'right', title }: { label: string; sortKeyName: string; align?: 'left' | 'right' | 'center'; title?: string }) {
     const active = sortKey === sortKeyName || (sortKeyName === 'branch_name' && !sortKey);
     const justifyClass = align === 'left' ? 'justify-start' : align === 'center' ? 'justify-center' : 'justify-end';
     return (
       <TableCell
         isHeader
         align={align}
+        title={title}
         className={`whitespace-nowrap cursor-pointer select-none transition-colors ${active ? 'bg-gray-100' : 'hover:bg-gray-50'}`}
         onClick={() => handleSort(sortKeyName)}
       >
@@ -746,14 +868,14 @@ export default function DashboardPage() {
     );
   }
 
-  function ThSortProdutos({ label, sortKeyName, align = 'right' }: { label: string; sortKeyName: string; align?: 'left' | 'right' | 'center' }) {
+  function ThSortProdutos({ label, sortKeyName, align = 'right', divisor = false }: { label: string; sortKeyName: string; align?: 'left' | 'right' | 'center'; divisor?: boolean }) {
     const active = sortKeyProdutos === sortKeyName;
     const justifyClass = align === 'left' ? 'justify-start' : align === 'center' ? 'justify-center' : 'justify-end';
     return (
       <TableCell
         isHeader
         align={align}
-        className={`whitespace-nowrap cursor-pointer select-none transition-colors ${active ? 'bg-gray-100' : 'hover:bg-gray-50'}`}
+        className={`whitespace-nowrap cursor-pointer select-none transition-colors ${active ? 'bg-gray-100' : 'hover:bg-gray-50'} ${divisor ? 'border-l border-gray-200' : ''} ${sortKeyName.startsWith('estoque_') ? '!px-2 !text-[11px]' : ''}`}
         onClick={() => handleSortProdutos(sortKeyName)}
       >
         <span className={`flex items-center gap-1 ${justifyClass}`}>
@@ -876,6 +998,22 @@ export default function DashboardPage() {
           color="red"
           valueSize="xs"
           isLoading={isLoading}
+          valueAction={
+            <button
+              type="button"
+              onClick={exportarClientes}
+              disabled={isLoading || exportandoClientes || !token || !filtroClientesCarregado}
+              aria-label="Baixar clientes em Excel"
+              aria-busy={exportandoClientes}
+              title="Baixar clientes com vendas ou devoluções no período, por loja"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded text-[11px] text-gray-500 transition-colors hover:text-gray-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-400 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v12m0 0 4-4m-4 4-4-4M5 16v4h14v-4" />
+              </svg>
+              {exportandoClientes ? 'Gerando Excel…' : 'Excel'}
+            </button>
+          }
         />
         <KPICard
           title="Preco Medio"
@@ -934,7 +1072,9 @@ export default function DashboardPage() {
             <p className="text-sm font-bold text-gray-900">{formatMoney(vendas?.total?.faturamento || 0)}</p>
           </div>
           <LoadingOverlay active={isLoading}>
-            <BarChart data={dadosBarras} horizontal />
+            <div className={AREA_GRAFICO_HORIZONTAL} role="region" aria-label="Gráfico de vendas por filial" tabIndex={0}>
+              <BarChart data={dadosBarras} horizontal />
+            </div>
           </LoadingOverlay>
         </Card>
       </div>
@@ -990,7 +1130,11 @@ export default function DashboardPage() {
               <ThSort label="TM" sortKeyName="tm" />
               <ThSort label="TM Ant." sortKeyName="tm_ant" />
               <ThSort label="Var %" sortKeyName="var_tm" align="center" />
-              <ThSort label="Meta Dia" sortKeyName="meta_dia" />
+              <ThSort
+                label="Meta Dia"
+                sortKeyName="meta_dia"
+                title="Meta diária planejada para a data final do filtro. 60% da meta mensal nos dias 1 a 15 e 40% do dia 16 ao fim do mês, em dias corridos."
+              />
               <ThSort label="Pecas" sortKeyName="pecas" />
               <ThSort label="Pecas Ant." sortKeyName="pecas_ant" />
               <ThSort label="Debito p/ Meta" sortKeyName="debito_meta" />
@@ -1046,7 +1190,7 @@ export default function DashboardPage() {
                   <TableCell align="right" className="whitespace-nowrap">{formatMoney(f.atual.tm)}</TableCell>
                   <TableCell align="right" className="whitespace-nowrap text-gray-500">{formatMoney(f.ano_anterior.tm)}</TableCell>
                   <TableCell align="center" className="whitespace-nowrap"><VariationBadge value={f.variacao.tm} /></TableCell>
-                  <TableCell align="right" className="whitespace-nowrap">{f.meta.valor > 0 ? formatMoney(f.meta.meta_dia) : '-'}</TableCell>
+                  <TableCell align="right" className="whitespace-nowrap">{f.meta.meta_dia > 0 ? formatMoney(f.meta.meta_dia) : '-'}</TableCell>
                   <TableCell align="right" className="whitespace-nowrap">{formatNumber(f.atual.pecas)}</TableCell>
                   <TableCell align="right" className="whitespace-nowrap text-gray-500">{formatNumber(f.ano_anterior.pecas)}</TableCell>
                   <TableCell align="right" className="whitespace-nowrap">{f.debitoMeta === null ? '-' : formatMoney(f.debitoMeta)}</TableCell>
@@ -1159,13 +1303,14 @@ export default function DashboardPage() {
         </LoadingOverlay>
       </Card>
 
-      {/* Vendedores e Produtos */}
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.8fr)_minmax(280px,1fr)] gap-6">
+      {/* Vendedores e Produtos: Top Produtos fica EMBAIXO do ranking, em largura total, pra
+          caber o estoque por filial (pedido da Renata, 24/11/2026). */}
+      <div className="grid grid-cols-1 gap-6">
         {/* Ranking Vendedores */}
         <Card>
-          <CardHeader>
+          <CardHeader className="flex-wrap gap-2">
             <CardTitle>Ranking Vendedores</CardTitle>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Select
                 aria-label="Quantidade de vendedores no ranking"
                 value={limiteRankingVendedores}
@@ -1177,13 +1322,34 @@ export default function DashboardPage() {
                 ]}
                 className="w-32"
               />
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="whitespace-nowrap"
+                onClick={() => setExibirGraficoVendedores((exibir) => !exibir)}
+              >
+                {exibirGraficoVendedores ? 'Ver tabela' : 'Ver gráfico'}
+              </Button>
               <Button variant="secondary" size="sm" onClick={exportarRankingVendedores}>
                 Exportar Excel
               </Button>
             </div>
           </CardHeader>
           <LoadingOverlay active={isLoading}>
-          <div ref={vendedoresScrollRef} className="max-h-[600px] overflow-auto">
+          {exibirGraficoVendedores && (
+            <div className={AREA_GRAFICO_HORIZONTAL} role="region" aria-label="Gráfico de faturamento por vendedor" tabIndex={0}>
+              <BarChart
+                data={vendedoresRanking.map((vendedor) => ({
+                  id: vendedor.is_geral ? `geral-${vendedor.branch_codes[0]}` : vendedor.seller_code,
+                  name: vendedor.is_geral ? `GERAL · ${getLojasVendedor(vendedor).label}` : vendedor.seller_name,
+                  value: vendedor.faturamento,
+                }))}
+                horizontal
+              />
+            </div>
+          )}
+          <div ref={vendedoresScrollRef} className="max-h-[600px] overflow-auto" hidden={exibirGraficoVendedores}>
             <table className="w-full text-sm">
               <thead className="sticky top-0 z-10 bg-gray-50">
                 <tr>
@@ -1279,17 +1445,38 @@ export default function DashboardPage() {
         {/* Top Produtos */}
         <Card>
           <CardHeader>
-            <CardTitle>Top Produtos</CardTitle>
+            <div>
+              <CardTitle>Top Produtos</CardTitle>
+              <p className="text-xs text-gray-500 mt-1">
+                Estoque físico de hoje (saldo físico, sem segunda qualidade e atacado)
+                {produtos?.estoque?.capturadoEm ? ` · atualizado em ${new Date(produtos.estoque.capturadoEm).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : ''}
+              </p>
+            </div>
+            <Button variant="secondary" size="sm" onClick={exportarTopProdutos} disabled={!produtos?.produtos.length}>
+              Exportar Excel
+            </Button>
           </CardHeader>
-          <LoadingOverlay active={isLoading} className="max-h-[600px] overflow-y-auto">
+          <LoadingOverlay active={isLoading} className="overflow-x-auto">
             <Table tableClassName="text-sm">
               <TableHead>
                 <TableRow>
-                  <TableCell isHeader className="!px-2 w-10">#</TableCell>
+                  <TableCell isHeader className="!px-2 w-10" rowSpan={2}>#</TableCell>
+                  <TableCell isHeader className="!py-1" colSpan={4}>Venda no período</TableCell>
+                  {filiaisEstoque.length > 0 && (
+                    <TableCell isHeader align="center" className="!py-1 border-l border-gray-200" colSpan={filiaisEstoque.length + 1}>
+                      Estoque físico hoje
+                    </TableCell>
+                  )}
+                </TableRow>
+                <TableRow>
                   <ThSortProdutos label="Produto" sortKeyName="referencia" align="left" />
                   <ThSortProdutos label="Qtd" sortKeyName="quantidade" align="right" />
                   <ThSortProdutos label="Valor" sortKeyName="valor" align="right" />
                   <ThSortProdutos label="% Total" sortKeyName="pct_total" align="right" />
+                  {filiaisEstoque.map((f, idx) => (
+                    <ThSortProdutos key={f.branchCode} label={f.label} sortKeyName={`estoque_${f.branchCode}`} align="right" divisor={idx === 0} />
+                  ))}
+                  {filiaisEstoque.length > 0 && <ThSortProdutos label="Total empresa" sortKeyName="estoque_total" align="right" />}
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -1306,19 +1493,38 @@ export default function DashboardPage() {
                         <span className="text-gray-500">{i + 1}</span>
                       )}
                     </TableCell>
-                    <TableCell className="font-medium max-w-[100px]" title={`${p.referencia} - ${p.nome}`}>
+                    <TableCell className="font-medium min-w-[200px]" title={`${p.referencia} - ${p.nome}`}>
                       <div className="leading-tight">
-                        <div className="text-sm">{p.referencia}</div>
+                        <div className="text-sm whitespace-nowrap">{p.referencia}</div>
                         <div className="text-xs text-gray-500 font-normal line-clamp-2 mt-0.5">
                           {p.nome}
                         </div>
+                        <button type="button" aria-label={`Ver fotos da referência ${p.referencia}`}
+                          className="mt-1 inline-flex items-center gap-1 text-xs text-blue-600 hover:underline"
+                          onClick={() => setFotosProduto({ referencia: p.referencia, codigo: p.productCode })}>
+                          <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                            <path d="M3 7h4l2-3h6l2 3h4v13H3V7Z" /><circle cx="12" cy="13" r="4" />
+                          </svg>
+                          Fotos
+                        </button>
                       </div>
                     </TableCell>
                     <TableCell align="right" className="!px-2">{formatNumber(p.quantidade)}</TableCell>
-                    <TableCell align="right" className="!px-2">{formatMoney(p.valor)}</TableCell>
+                    <TableCell align="right" className="!px-2 whitespace-nowrap">{formatMoney(p.valor)}</TableCell>
                     <TableCell align="right" className="!px-2">
                       {vendas?.total?.faturamento ? `${((p.valor / vendas.total.faturamento) * 100).toFixed(1)}%` : '-'}
                     </TableCell>
+                    {filiaisEstoque.map((f, idx) => {
+                      const qtd = estoqueReferencia(p.referencia, f.branchCode);
+                      return (
+                        <TableCell key={f.branchCode} align="right" className={`!px-2 text-xs tabular-nums ${idx === 0 ? 'border-l border-gray-200' : ''} ${qtd <= 0 ? 'text-red-600' : ''}`}>
+                          {formatNumber(qtd)}
+                        </TableCell>
+                      );
+                    })}
+                    {filiaisEstoque.length > 0 && (
+                      <TableCell align="right" className="!px-2 text-xs font-semibold tabular-nums">{formatNumber(estoqueTotalReferencia(p.referencia))}</TableCell>
+                    )}
                   </TableRow>
                 ))}
                 {(produtos?.produtos.length || 0) > 0 && (
@@ -1327,7 +1533,7 @@ export default function DashboardPage() {
                     <TableCell align="right" className="font-bold !px-2">
                       {formatNumber(produtos?.produtos.reduce((sum, p) => sum + p.quantidade, 0) || 0)}
                     </TableCell>
-                    <TableCell align="right" className="font-bold !px-2">
+                    <TableCell align="right" className="font-bold !px-2 whitespace-nowrap">
                       {formatMoney(produtos?.produtos.reduce((sum, p) => sum + p.valor, 0) || 0)}
                     </TableCell>
                     <TableCell align="right" className="font-bold !px-2">
@@ -1335,12 +1541,23 @@ export default function DashboardPage() {
                         ? `${(((produtos?.produtos.reduce((sum, p) => sum + p.valor, 0) || 0) / vendas.total.faturamento) * 100).toFixed(1)}%`
                         : '-'}
                     </TableCell>
+                    {filiaisEstoque.map((f, idx) => (
+                      <TableCell key={f.branchCode} align="right" className={`font-bold !px-2 tabular-nums ${idx === 0 ? 'border-l border-gray-200' : ''}`}>
+                        {formatNumber((produtos?.produtos ?? []).reduce((soma, p) => soma + estoqueReferencia(p.referencia, f.branchCode), 0))}
+                      </TableCell>
+                    ))}
+                    {filiaisEstoque.length > 0 && (
+                      <TableCell align="right" className="font-bold !px-2 tabular-nums">
+                        {formatNumber((produtos?.produtos ?? []).reduce((soma, p) => soma + estoqueTotalReferencia(p.referencia), 0))}
+                      </TableCell>
+                    )}
                   </TableRow>
                 )}
               </TableBody>
             </Table>
           </LoadingOverlay>
         </Card>
+      {fotosProduto && <ProdutoImagensModal {...fotosProduto} onClose={() => setFotosProduto(null)} />}
       </div>
     </div>
   );

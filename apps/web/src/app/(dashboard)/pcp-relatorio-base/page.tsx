@@ -11,6 +11,8 @@ import { Modal } from '@/components/ui/Modal';
 import { Table, TableHead, TableBody, TableRow, TableCell } from '@/components/ui/Table';
 import { FilialMultiSelect } from '@/components/ui/FilialMultiSelect';
 import { ClassificacaoMultiSelect } from '@/components/ui/ClassificacaoMultiSelect';
+import { ProdutoImagensModal } from '@/components/pcp/ProdutoImagensModal';
+import { RupturaItensModal } from '@/components/pcp/RupturaItensModal';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/components/ui/Toast';
 import {
@@ -21,7 +23,9 @@ import {
   RelatorioBaseRow,
   RelatorioBaseReferenciaRow,
   RelatorioBaseMatrizLinha,
+  RelatorioBaseMatrizValores,
   RelatorioBaseEstoqueAnaliseKpi,
+  RelatorioBaseAlertaPreco,
   VisaoGeralExtrasResponse,
   relatorioBaseApi,
   visaoGeralApi,
@@ -30,13 +34,17 @@ import { pcpConfigApi, PcpMetaVisaoGeral } from '@/lib/api';
 import { cn, formatDate, formatMoney, formatNumber } from '@/lib/utils';
 import { exportToCsv } from '@/lib/exportCsv';
 import { exportToExcel, ExcelColumn } from '@/lib/exportExcel';
+import { participacaoMatriz } from '@/lib/matrizParticipacao';
 
+// Devolutiva secao 7: a visao resumida "Por linha (Basico/Style)" saiu da tela - fica
+// so a linha completa (Basico, Renovavel, Style, Embalagem, Brinde...). O backend
+// continua montando matriz.linha porque os KPIs de cobertura por linha usam ela.
 const DIMENSAO_OPTIONS = [
-  { value: 'linha', label: 'Por linha (Básico/Style)' },
-  { value: 'linhaCompleta', label: 'Por linha (todas)' },
+  { value: 'linhaCompleta', label: 'Por linha' },
   { value: 'categoria', label: 'Por categoria' },
   { value: 'genero', label: 'Por gênero' },
   { value: 'status', label: 'Por status' },
+  { value: 'colecao', label: 'Por coleção' },
 ];
 
 function desvioPercentualDe(valor: number | null | undefined, base: number | null | undefined): number | null {
@@ -75,7 +83,6 @@ type MatrizSortKey = keyof Pick<
   | 'estoqueVarejo'
   | 'estoqueAtacado'
   | 'estoqueTotal'
-  | 'valorEstoque'
   | 'vendaVarejo'
   | 'vendaAtacado'
   | 'vendaTotal'
@@ -84,9 +91,110 @@ type MatrizSortKey = keyof Pick<
   | 'coberturaGeral'
 >;
 
+// Colunas que ganham participacao (% sobre o total da propria coluna) logo ao lado.
+const MATRIZ_COLUNAS_PARTICIPACAO = [
+  'estoqueVarejo', 'estoqueAtacado', 'estoqueTotal', 'vendaVarejo', 'vendaAtacado', 'vendaTotal',
+] as const;
+type MatrizColunaParticipacao = (typeof MATRIZ_COLUNAS_PARTICIPACAO)[number];
+// Grupo + 9 colunas de valor + 6 de participacao (colSpan das linhas de detalhe).
+const MATRIZ_TOTAL_COLUNAS = 1 + 9 + MATRIZ_COLUNAS_PARTICIPACAO.length;
+// 16 colunas: padding lateral menor (inline, porque cn() nao resolve conflito com o
+// px-4 do TableCell) pra cobertura caber sem rolar em tela larga.
+const CELULA_MATRIZ = { paddingLeft: 6, paddingRight: 6 };
+
+function MatrizValores({ valores, total }: {
+  valores: RelatorioBaseMatrizValores;
+  // Linha TOTAL da tabela; ausente na propria linha TOTAL (nao mostra 100%).
+  total: RelatorioBaseMatrizValores | null;
+}) {
+  const quantidade = (valor: number) => valor == null ? '—' : formatNumber(valor);
+  const meses = (valor: number | null) => valor == null ? '—' : formatNumber(valor, 2);
+  const participacao = (coluna: MatrizColunaParticipacao) => {
+    if (!total) return <TableCell align="center" style={CELULA_MATRIZ}><span className="sr-only">sem participação na linha total</span></TableCell>;
+    const pct = participacaoMatriz(valores[coluna], total[coluna]);
+    return <TableCell align="center" style={CELULA_MATRIZ} className="text-gray-500">{pct == null ? '—' : `${formatNumber(pct, 2)}%`}</TableCell>;
+  };
+  return <>
+    <TableCell align="center" style={CELULA_MATRIZ}>{quantidade(valores.estoqueVarejo)}</TableCell>
+    {participacao('estoqueVarejo')}
+    <TableCell align="center" style={CELULA_MATRIZ}>{quantidade(valores.estoqueAtacado)}</TableCell>
+    {participacao('estoqueAtacado')}
+    <TableCell align="center" style={CELULA_MATRIZ}>{quantidade(valores.estoqueTotal)}</TableCell>
+    {participacao('estoqueTotal')}
+    <TableCell align="center" style={CELULA_MATRIZ}>{quantidade(valores.vendaVarejo)}</TableCell>
+    {participacao('vendaVarejo')}
+    <TableCell align="center" style={CELULA_MATRIZ}>{quantidade(valores.vendaAtacado)}</TableCell>
+    {participacao('vendaAtacado')}
+    <TableCell align="center" style={CELULA_MATRIZ}>{quantidade(valores.vendaTotal)}</TableCell>
+    {participacao('vendaTotal')}
+    <TableCell align="center" style={CELULA_MATRIZ}>{meses(valores.coberturaVarejo)}</TableCell>
+    <TableCell align="center" style={CELULA_MATRIZ}>{meses(valores.coberturaAtacado)}</TableCell>
+    <TableCell align="center" style={CELULA_MATRIZ}>{meses(valores.coberturaGeral)}</TableCell>
+  </>;
+}
+
+function MatrizReferencias({ linha, total, sortKey, sortDir }: {
+  linha: RelatorioBaseMatrizLinha; total: RelatorioBaseMatrizValores | null; sortKey: MatrizSortKey; sortDir: 'asc' | 'desc';
+}) {
+  const [busca, setBusca] = useState('');
+  const [pagina, setPagina] = useState(1);
+  useEffect(() => { setPagina(1); }, [sortKey, sortDir]);
+  const referencias = useMemo(() => {
+    const termo = busca.trim().toLocaleLowerCase('pt-BR');
+    return (linha.referencias || []).filter(ref =>
+      `${ref.referenceCode} ${ref.descricao} ${ref.statusOriginais.join(' ')}`.toLocaleLowerCase('pt-BR').includes(termo)
+    ).sort((a, b) => {
+      const cmp = sortKey === 'label'
+        ? a.referenceCode.localeCompare(b.referenceCode, 'pt-BR')
+        : (a[sortKey] ?? -Infinity) - (b[sortKey] ?? -Infinity);
+      return (sortDir === 'asc' ? cmp : -cmp) || a.referenceCode.localeCompare(b.referenceCode, 'pt-BR');
+    });
+  }, [linha, busca, sortKey, sortDir]);
+  const totalPaginas = Math.max(1, Math.ceil(referencias.length / 25));
+  const controles = <div className="flex items-center gap-3 text-xs text-gray-500">
+    <span>{formatNumber(referencias.length)} referências · Página {pagina} de {totalPaginas}</span>
+    <Button variant="secondary" size="sm" aria-label={`Referências anteriores de ${linha.label}`}
+      disabled={pagina <= 1} onClick={() => setPagina(p => p - 1)}>Anterior</Button>
+    <Button variant="secondary" size="sm" aria-label={`Próximas referências de ${linha.label}`}
+      disabled={pagina >= totalPaginas} onClick={() => setPagina(p => p + 1)}>Próxima</Button>
+  </div>;
+  return <>
+    <TableRow className="bg-blue-50/50">
+      <TableCell colSpan={MATRIZ_TOTAL_COLUNAS}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Input className="w-80" aria-label={`Buscar referências em ${linha.label}`} placeholder="Buscar referência, descrição ou status"
+            value={busca} onChange={e => { setBusca(e.target.value); setPagina(1); }} />
+          {controles}
+        </div>
+      </TableCell>
+    </TableRow>
+    {referencias.slice((pagina - 1) * 25, pagina * 25).map(ref => (
+      <TableRow key={ref.referenceCode} className="bg-blue-50/20">
+        <TableCell className="!pl-9 border-l-2 border-blue-100">
+          <span className="block text-xs font-semibold text-gray-800">{ref.referenceCode}</span>
+          <span className="block max-w-64 whitespace-normal text-[10px] text-gray-500">{ref.descricao}</span>
+          <span className="block max-w-64 whitespace-normal text-[9px] text-gray-400">{ref.statusOriginais.join(' / ')}</span>
+        </TableCell>
+        <MatrizValores valores={ref} total={total} />
+      </TableRow>
+    ))}
+    {referencias.length === 0 && <TableRow><TableCell colSpan={MATRIZ_TOTAL_COLUNAS} align="center" className="text-sm text-gray-500">Nenhuma referência encontrada.</TableCell></TableRow>}
+    {referencias.length > 25 && <TableRow className="bg-blue-50/50"><TableCell colSpan={MATRIZ_TOTAL_COLUNAS}><div className="flex justify-end">{controles}</div></TableCell></TableRow>}
+  </>;
+}
+
 function MatrizTable({ linhas }: { linhas: RelatorioBaseMatrizLinha[] }) {
   const [sortKey, setSortKey] = useState<MatrizSortKey>('estoqueTotal');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [expandidos, setExpandidos] = useState<Set<string>>(new Set());
+  useEffect(() => { setExpandidos(new Set()); }, [linhas]);
+  function alternarGrupo(label: string) {
+    setExpandidos(prev => {
+      const proximo = new Set(prev);
+      if (proximo.has(label)) proximo.delete(label); else proximo.add(label);
+      return proximo;
+    });
+  }
 
   function handleSort(key: string) {
     const nextKey = key as MatrizSortKey;
@@ -119,39 +227,54 @@ function MatrizTable({ linhas }: { linhas: RelatorioBaseMatrizLinha[] }) {
 
     return [...linhasSemTotal, ...totais];
   }, [linhas, sortDir, sortKey]);
+  const linhaTotal = linhas.find((linha) => linha.label === 'Total') ?? null;
+  const thParticipacao = (coluna: string) => (
+    <TableCell isHeader align="center" style={CELULA_MATRIZ} title={`Participação de cada item no total de ${coluna}`}>Part. %</TableCell>
+  );
 
   return (
     <Table>
       <TableHead>
         <TableRow>
-          <ThSortPcp label="Linha" sortKeyName="label" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
-          <ThSortPcp label="Est. Varejo" sortKeyName="estoqueVarejo" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="right" />
-          <ThSortPcp label="Est. Atacado" sortKeyName="estoqueAtacado" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="right" />
-          <ThSortPcp label="Est. Total" sortKeyName="estoqueTotal" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="right" />
-          <ThSortPcp label="Valor em Estoque" sortKeyName="valorEstoque" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="right" />
-          <ThSortPcp label="Venda Varejo 30d" sortKeyName="vendaVarejo" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="right" />
-          <ThSortPcp label="Venda Atacado 30d" sortKeyName="vendaAtacado" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="right" />
-          <ThSortPcp label="Venda Total 30d" sortKeyName="vendaTotal" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="right" />
-          <ThSortPcp label="Cob. Varejo" sortKeyName="coberturaVarejo" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="right" />
-          <ThSortPcp label="Cob. Atacado" sortKeyName="coberturaAtacado" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="right" />
-          <ThSortPcp label="Cob. Geral" sortKeyName="coberturaGeral" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="right" />
+          <ThSortPcp label="Grupo" sortKeyName="label" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
+          <ThSortPcp label="Est. Varejo" sortKeyName="estoqueVarejo" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="center" style={CELULA_MATRIZ} />
+          {thParticipacao('Est. Varejo')}
+          <ThSortPcp label="Est. Atacado" sortKeyName="estoqueAtacado" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="center" style={CELULA_MATRIZ} />
+          {thParticipacao('Est. Atacado')}
+          <ThSortPcp label="Est. Total" sortKeyName="estoqueTotal" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="center" style={CELULA_MATRIZ} />
+          {thParticipacao('Est. Total')}
+          <ThSortPcp label="Venda Varejo 30d" sortKeyName="vendaVarejo" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="center" style={CELULA_MATRIZ} />
+          {thParticipacao('Venda Varejo 30d')}
+          <ThSortPcp label="Venda Atacado 30d" sortKeyName="vendaAtacado" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="center" style={CELULA_MATRIZ} />
+          {thParticipacao('Venda Atacado 30d')}
+          <ThSortPcp label="Venda Total 30d" sortKeyName="vendaTotal" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="center" style={CELULA_MATRIZ} />
+          {thParticipacao('Venda Total 30d')}
+          <ThSortPcp label="Cob. Varejo" sortKeyName="coberturaVarejo" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="center" style={CELULA_MATRIZ} />
+          <ThSortPcp label="Cob. Atacado" sortKeyName="coberturaAtacado" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="center" style={CELULA_MATRIZ} />
+          <ThSortPcp label="Cob. Geral" sortKeyName="coberturaGeral" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} align="center" style={CELULA_MATRIZ} />
         </TableRow>
       </TableHead>
       <TableBody>
         {linhasOrdenadas.map((linha) => (
-          <TableRow key={linha.label} isHighlighted={linha.label === 'Total'}>
-            <TableCell>{linha.label}</TableCell>
-            <TableCell align="right">{formatNumber(linha.estoqueVarejo)}</TableCell>
-            <TableCell align="right">{formatNumber(linha.estoqueAtacado)}</TableCell>
-            <TableCell align="right">{formatNumber(linha.estoqueTotal)}</TableCell>
-            <TableCell align="right">{formatMoney(linha.valorEstoque)}</TableCell>
-            <TableCell align="right">{formatNumber(linha.vendaVarejo)}</TableCell>
-            <TableCell align="right">{formatNumber(linha.vendaAtacado)}</TableCell>
-            <TableCell align="right">{formatNumber(linha.vendaTotal)}</TableCell>
-            <TableCell align="right">{linha.coberturaVarejo === null ? '—' : `${linha.coberturaVarejo.toFixed(1)}m`}</TableCell>
-            <TableCell align="right">{linha.coberturaAtacado === null ? '—' : `${linha.coberturaAtacado.toFixed(1)}m`}</TableCell>
-            <TableCell align="right">{linha.coberturaGeral === null ? '—' : `${linha.coberturaGeral.toFixed(1)}m`}</TableCell>
+          <Fragment key={linha.label}>
+          <TableRow isHighlighted={linha.label === 'Total'} className={expandidos.has(linha.label) ? 'bg-blue-50' : undefined}
+            onClick={linha.referencias?.length ? () => alternarGrupo(linha.label) : undefined}>
+            <TableCell>
+              {linha.referencias && linha.referencias.length > 0 ? (
+                <button type="button" className="text-left" aria-expanded={expandidos.has(linha.label)}
+                  aria-label={`${expandidos.has(linha.label) ? 'Recolher' : 'Mostrar'} referências de ${linha.label}`}
+                  onClick={e => { e.stopPropagation(); alternarGrupo(linha.label); }}>
+                  <span className="block whitespace-nowrap"><span className="mr-2 text-gray-400" aria-hidden="true">{expandidos.has(linha.label) ? '▾' : '▸'}</span>{linha.label}</span>
+                  <span className="mt-1 block pl-5 text-[10px] text-blue-600 hover:underline">
+                    {expandidos.has(linha.label) ? 'Recolher' : 'Ver'} {formatNumber(linha.referencias.length)} referências
+                  </span>
+                </button>
+              ) : <span>{linha.label}</span>}
+            </TableCell>
+            <MatrizValores valores={linha} total={linha.label === 'Total' ? null : linhaTotal} />
           </TableRow>
+          {expandidos.has(linha.label) && <MatrizReferencias linha={linha} total={linhaTotal} sortKey={sortKey} sortDir={sortDir} />}
+          </Fragment>
         ))}
       </TableBody>
     </Table>
@@ -189,7 +312,7 @@ function ThSortPcp({
       onClick={() => onSort(sortKeyName)}
       title={title}
     >
-      <span className="flex items-center gap-1.5">
+      <span className={cn('flex items-center gap-1.5', align === 'center' && 'justify-center')}>
         <span>{label}</span>
         {active ? (
           <span className="text-[var(--bbtk-purple)]">{sortDir === 'asc' ? '▲' : '▼'}</span>
@@ -227,6 +350,7 @@ interface VisaoGeralFiltros {
 
 interface VisaoGeralPageState {
   timestamp: number;
+  ordenacaoVersao?: number;
   produtoFiltro?: Record<string, string[] | undefined>;
   filiaisSelecionadas?: number[];
   search?: string;
@@ -236,7 +360,7 @@ interface VisaoGeralPageState {
   verPorLoja?: boolean;
   sortKey?: string | null;
   sortDir?: 'asc' | 'desc';
-  dimensao?: 'linha' | 'linhaCompleta' | 'categoria' | 'genero' | 'status';
+  dimensao?: 'linha' | 'linhaCompleta' | 'categoria' | 'genero' | 'status' | 'colecao';
   visaoLinha?: 'referencia' | 'cor' | 'cor-agrupada';
 }
 
@@ -289,7 +413,16 @@ interface ColunaFixa<T> {
   render: (row: T) => React.ReactNode;
 }
 
+function formatarDataHora(iso: string): string {
+  const [data, hora = ''] = iso.split('T');
+  return `${formatDate(data)} ${hora.slice(0, 5)}`.trim();
+}
+
 type SituacaoCodigo = 'ok' | 'markup_baixo' | 'preco_custo' | 'sem_movimento';
+// Markup = PDV ATUAL / CUSTO (devolutiva secao 9). Abaixo de 2,00 e sinalizado - o mesmo
+// limite do antigo "< 100%". Espelha MARKUP_MINIMO/situacaoPrecoSku do pcp-api, que
+// conta os cards de alerta sobre o recorte inteiro.
+const MARKUP_MINIMO = 2;
 function pdvRealPrincipal(row: Pick<RelatorioBaseRow, 'pdvRealVar' | 'pdvRealAta'>): number | null {
   return row.pdvRealVar ?? row.pdvRealAta ?? null;
 }
@@ -307,7 +440,7 @@ function situacaoSku(row: RelatorioBaseRow): SituacaoCodigo {
   const markup = markupRealPrincipal(row);
   if (precoAbaixoCusto(row)) return 'preco_custo';
   if ((row.giroTt6 || 0) <= 0 && (row.estTt || 0) > 0) return 'sem_movimento';
-  if (markup !== null && markup < 100) return 'markup_baixo';
+  if (markup !== null && markup < MARKUP_MINIMO) return 'markup_baixo';
   return 'ok';
 }
 
@@ -315,9 +448,9 @@ function situacaoReferencia(row: RelatorioBaseReferenciaRow): SituacaoCodigo {
   if (precoAbaixoCusto(row) || row.skus.some(precoAbaixoCusto)) return 'preco_custo';
   if ((row.giroTt6 || 0) <= 0 && (row.estTt || 0) > 0) return 'sem_movimento';
   const markup = markupRealPrincipal(row);
-  if ((markup !== null && markup < 100) || row.skus.some((sku) => {
+  if ((markup !== null && markup < MARKUP_MINIMO) || row.skus.some((sku) => {
     const skuMarkup = markupRealPrincipal(sku);
-    return skuMarkup !== null && skuMarkup < 100;
+    return skuMarkup !== null && skuMarkup < MARKUP_MINIMO;
   })) {
     return 'markup_baixo';
   }
@@ -343,7 +476,7 @@ function MarkupIndicador({ value, situacao }: { value: number | null; situacao: 
 
   return (
     <span className={cn('font-semibold tabular-nums', problem ? 'text-red-600' : neutral ? 'text-gray-500' : 'text-green-700')}>
-      {formatNumber(value, 1)}%
+      {formatNumber(value, 2)}
     </span>
   );
 }
@@ -386,10 +519,10 @@ const COLUNAS_REFERENCIA: ColunaFixa<RelatorioBaseReferenciaRow>[] = [
   { key: 'lancamento', label: 'LANÇ.', width: 80, align: 'center', render: (r) => r.lancamento || '-' },
   { key: 'ultimaEntrada', label: 'ÚLT. ENTRADA', width: 115, align: 'center', render: (r) => (r.ultimaEntrada ? formatDate(r.ultimaEntrada) : '-') },
   { key: 'custo', label: 'CUSTO', width: 95, align: 'right', render: (r) => (r.custo === null ? '-' : formatMoney(r.custo)) },
-  { key: 'pdvAtual', label: 'PDV ATUAL', width: 105, align: 'right', render: (r) => (r.pdvAtual === null ? '-' : formatMoney(r.pdvAtual)) },
-  { key: 'pdvRealVar', label: 'PDV REAL (VAR)', width: 115, align: 'right', render: (r) => (r.pdvRealVar === null ? '-' : formatMoney(r.pdvRealVar)) },
+  { key: 'pdvAtual', label: 'PDV ORIGINAL', width: 115, align: 'right', render: (r) => (r.pdvAtual === null ? '-' : formatMoney(r.pdvAtual)) },
+  { key: 'pdvRealVar', label: 'PDV ATUAL VAR', width: 115, align: 'right', render: (r) => (r.pdvRealVar === null ? '-' : formatMoney(r.pdvRealVar)) },
   { key: 'markupVar', label: 'MKUP VAR', width: 85, align: 'right', render: (r) => <MarkupIndicador value={r.markupVar} situacao={situacaoReferencia(r)} /> },
-  { key: 'pdvRealAta', label: 'PDV REAL (ATA)', width: 115, align: 'right', render: (r) => (r.pdvRealAta === null ? '-' : formatMoney(r.pdvRealAta)) },
+  { key: 'pdvRealAta', label: 'PDV ATUAL ATA', width: 115, align: 'right', render: (r) => (r.pdvRealAta === null ? '-' : formatMoney(r.pdvRealAta)) },
   { key: 'markupAta', label: 'MKUP ATA', width: 85, align: 'right', render: (r) => <MarkupIndicador value={r.markupAta} situacao={situacaoReferencia(r)} /> },
   { key: 'estTt', label: 'EST. TT', width: 85, align: 'right', render: (r) => formatNumber(r.estTt) },
   { key: 'estDisponivel', label: 'EST. DISP', width: 90, align: 'right', render: () => '-' },
@@ -418,10 +551,10 @@ const COLUNAS_SKU_DETALHE: ColunaFixa<RelatorioBaseRow>[] = [
   },
   { key: 'codigo', label: 'CÓDIGO', width: 80, align: 'right', render: (r) => r.codigo ?? '-' },
   { key: 'custo', label: 'CUSTO', width: 95, align: 'right', render: (r) => (r.custo === null ? '-' : formatMoney(r.custo)) },
-  { key: 'pdvAtual', label: 'PDV ATUAL', width: 105, align: 'right', render: (r) => (r.pdvAtual === null ? '-' : formatMoney(r.pdvAtual)) },
-  { key: 'pdvRealVar', label: 'PDV REAL (VAR)', width: 115, align: 'right', render: (r) => (r.pdvRealVar === null ? '-' : formatMoney(r.pdvRealVar)) },
+  { key: 'pdvAtual', label: 'PDV ORIGINAL', width: 115, align: 'right', render: (r) => (r.pdvAtual === null ? '-' : formatMoney(r.pdvAtual)) },
+  { key: 'pdvRealVar', label: 'PDV ATUAL VAR', width: 115, align: 'right', render: (r) => (r.pdvRealVar === null ? '-' : formatMoney(r.pdvRealVar)) },
   { key: 'markupVar', label: 'MKUP VAR', width: 85, align: 'right', render: (r) => <MarkupIndicador value={r.markupVar} situacao={situacaoSku(r)} /> },
-  { key: 'pdvRealAta', label: 'PDV REAL (ATA)', width: 115, align: 'right', render: (r) => (r.pdvRealAta === null ? '-' : formatMoney(r.pdvRealAta)) },
+  { key: 'pdvRealAta', label: 'PDV ATUAL ATA', width: 115, align: 'right', render: (r) => (r.pdvRealAta === null ? '-' : formatMoney(r.pdvRealAta)) },
   { key: 'markupAta', label: 'MKUP ATA', width: 85, align: 'right', render: (r) => <MarkupIndicador value={r.markupAta} situacao={situacaoSku(r)} /> },
   { key: 'estTt', label: 'EST. TT', width: 85, align: 'right', render: (r) => formatNumber(r.estTt) },
   { key: 'estDisponivel', label: 'EST. DISP', width: 90, align: 'right', render: () => '-' },
@@ -479,6 +612,9 @@ export default function PcpRelatorioBasePage() {
   );
   const filtrosPendentes = JSON.stringify(filtroSelecionado) !== JSON.stringify(filtroAplicado);
   const [pagina, setPagina] = useState(() => initialPageState?.pagina || 1);
+  // Clique num card de alerta de preco lista so as referencias dele (filtro de tabela,
+  // aplicado na hora - nao espera o Atualizar, nao mexe nos KPIs).
+  const [alertaPreco, setAlertaPreco] = useState<RelatorioBaseAlertaPreco | null>(null);
   const [verPorLoja, setVerPorLoja] = useState(() => initialPageState?.verPorLoja || false);
   const [exportando, setExportando] = useState(false);
   // Granularidade da tabela principal: "referencia" mostra 1 linha por referencia (com
@@ -497,16 +633,19 @@ export default function PcpRelatorioBasePage() {
   const [isLoadingComparativo, setIsLoadingComparativo] = useState(true);
   const [erroComparativo, setErroComparativo] = useState(false);
   const comparativoAbortRef = useRef<AbortController | null>(null);
-  const [sortKey, setSortKey] = useState<string | null>(() => initialPageState?.sortKey ?? 'giroTt3');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(() => initialPageState?.sortDir || 'desc');
+  const [sortKey, setSortKey] = useState<string | null>(() => initialPageState?.ordenacaoVersao === 2 ? initialPageState.sortKey ?? 'estTt' : 'estTt');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(() => initialPageState?.ordenacaoVersao === 2 ? initialPageState.sortDir || 'desc' : 'desc');
   const [referenciaExpandida, setReferenciaExpandida] = useState<string | null>(null);
+  const [fotosReferencia, setFotosReferencia] = useState<{ referencia: string; codigo: number | null } | null>(null);
+  const [rupturaItensAberto, setRupturaItensAberto] = useState(false);
 
   // Indicadores extra (Analise de Grade/Estoque Sem Giro/Curva ABC) - carregados em
   // paralelo com a tabela, loading proprio pra um nao travar o outro.
   const [extras, setExtras] = useState<VisaoGeralExtrasResponse | null>(null);
   const [isLoadingExtras, setIsLoadingExtras] = useState(true);
-  const [dimensao, setDimensao] = useState<'linha' | 'linhaCompleta' | 'categoria' | 'genero' | 'status'>(
-    () => initialPageState?.dimensao || 'linha'
+  const [dimensao, setDimensao] = useState<'linha' | 'linhaCompleta' | 'categoria' | 'genero' | 'status' | 'colecao'>(
+    // Estado salvo na sessao com a visao resumida antiga cai na linha completa.
+    () => (!initialPageState?.dimensao || initialPageState.dimensao === 'linha' ? 'linhaCompleta' : initialPageState.dimensao)
   );
 
   const [metaModalAberto, setMetaModalAberto] = useState(false);
@@ -533,12 +672,13 @@ export default function PcpRelatorioBasePage() {
       page: pagina,
       pageSize: PAGE_SIZE,
       agruparPorCorSalva,
+      alertaPreco: alertaPreco || undefined,
       incluirComparativoAnoAnterior: false,
     };
 
     // Gerar chave de cache baseada nos filtros (agruparPorCorSalva entra aqui junto,
     // senao o modo "cor agrupada" reaproveitaria a resposta do modo normal)
-    const cacheKey = `visao-geral-v9-${JSON.stringify(filtro)}`;
+    const cacheKey = `visao-geral-v12-${JSON.stringify(filtro)}`;
 
     // Tentar carregar do cache se não for forçar recarregar
     if (!forcarRecarregar) {
@@ -583,7 +723,7 @@ export default function PcpRelatorioBasePage() {
     } finally {
       if (!signal?.aborted) setIsLoading(false);
     }
-  }, [token, filtroAplicado, pagina, agruparPorCorSalva]);
+  }, [token, filtroAplicado, pagina, agruparPorCorSalva, alertaPreco]);
 
   function aplicarFiltros() {
     forcarAtualizacaoRef.current = true;
@@ -594,6 +734,7 @@ export default function PcpRelatorioBasePage() {
 
   useEffect(() => {
     writeVisaoGeralPageState({
+      ordenacaoVersao: 2,
       produtoFiltro,
       filiaisSelecionadas,
       search,
@@ -930,7 +1071,7 @@ export default function PcpRelatorioBasePage() {
         referenceCode: cor.coresOriginais > 1 ? `${cor.refCor} (${cor.coresOriginais} cores)` : cor.refCor,
         totalSkus: cor.totalSkus,
         custo: cor.custo,
-        pdvAtual: cor.pdvRealVar,
+        pdvAtual: cor.pdvAtual,
         pdvRealVar: cor.pdvRealVar,
         markupVar: cor.markupVar,
         pdvRealAta: cor.pdvRealAta,
@@ -977,6 +1118,17 @@ export default function PcpRelatorioBasePage() {
   );
 
   const resumoSkuLoja = useMemo(() => {
+    // Contagem do servidor cobre o recorte inteiro. O calculo local abaixo so contava a
+    // pagina carregada; fica como fallback pra resposta antiga em cache.
+    const alertas = data?.kpisExtra.alertasPreco;
+    if (alertas) {
+      return {
+        precoAbaixoCusto: alertas.precoAbaixoCusto.skus,
+        precoAbaixoCustoRefs: alertas.precoAbaixoCusto.referencias,
+        markupFora: alertas.markupFora.skus,
+        markupForaRefs: alertas.markupFora.referencias,
+      };
+    }
     const rows = data?.rows || [];
     const skus = rows.flatMap((row) => row.skus);
     const referenciasComPrecoAbaixoCusto = rows.filter((row) => situacaoReferencia(row) === 'preco_custo').length;
@@ -984,10 +1136,12 @@ export default function PcpRelatorioBasePage() {
 
     return {
       precoAbaixoCusto: skus.filter(precoAbaixoCusto).length || referenciasComPrecoAbaixoCusto,
+      precoAbaixoCustoRefs: referenciasComPrecoAbaixoCusto,
       markupFora: skus.filter((sku) => {
         const situacao = situacaoSku(sku);
         return situacao === 'markup_baixo' || situacao === 'preco_custo';
       }).length || referenciasMarkupFora,
+      markupForaRefs: referenciasMarkupFora,
     };
   }, [data]);
 
@@ -1006,6 +1160,12 @@ export default function PcpRelatorioBasePage() {
     return '';
   }
 
+  function alternarAlertaPreco(alerta: RelatorioBaseAlertaPreco) {
+    setAlertaPreco((atual) => (atual === alerta ? null : alerta));
+    setPagina(1);
+    setReferenciaExpandida(null);
+  }
+
   // Exportar sempre traz o universo INTEIRO filtrado (nao so a pagina atual na tela) -
   // busca dedicada com pageSize bem grande, independente da paginacao visual.
   async function exportarExcel() {
@@ -1021,6 +1181,7 @@ export default function PcpRelatorioBasePage() {
         search: filtroAplicado.search || undefined,
         dataPosicao: filtroAplicado.dataPosicao || undefined,
         agruparPorCorSalva,
+        alertaPreco: alertaPreco || undefined,
         page: 1,
         pageSize: 100000,
         incluirComparativoAnoAnterior: false,
@@ -1043,10 +1204,10 @@ export default function PcpRelatorioBasePage() {
         { key: 'lancamento', header: 'LANÇ', width: 10, type: 'text' },
         { key: 'ultimaEntrada', header: 'ÚLT. ENTRADA', width: 14, type: 'text' },
         { key: 'custo', header: 'CUSTO', width: 12, type: 'number' },
-        { key: 'pdvAtual', header: 'PDV ATUAL', width: 12, type: 'number' },
-        { key: 'pdvRealVar', header: 'PDV REAL VAR', width: 14, type: 'number' },
+        { key: 'pdvAtual', header: 'PDV ORIGINAL', width: 13, type: 'number' },
+        { key: 'pdvRealVar', header: 'PDV ATUAL VAR', width: 14, type: 'number' },
         { key: 'markupVar', header: 'MKUP VAR', width: 12, type: 'number' },
-        { key: 'pdvRealAta', header: 'PDV REAL ATA', width: 14, type: 'number' },
+        { key: 'pdvRealAta', header: 'PDV ATUAL ATA', width: 14, type: 'number' },
         { key: 'markupAta', header: 'MKUP ATA', width: 12, type: 'number' },
         { key: 'estTt', header: 'EST. TT', width: 10, type: 'number' },
         { key: 'emProducao', header: 'EM PROD.', width: 10, type: 'number' },
@@ -1272,6 +1433,7 @@ export default function PcpRelatorioBasePage() {
           value={isLoading || !data ? '—' : `${data.kpisExtra.giroAnualizado.toFixed(2)}x`}
           meta={formatVezes(extras?.meta.metaGiroAnualizado)}
           gap={desvioPercentualDe(data?.kpisExtra.giroAnualizado, extras?.meta.metaGiroAnualizado)}
+          maiorEMelhor
           gapFormato="percentual"
           isLoading={isLoading || isLoadingExtras}
         />
@@ -1342,9 +1504,14 @@ export default function PcpRelatorioBasePage() {
               : undefined
           }
           footer={rupturaTotal && (
-            <p className="text-xs text-gray-500 mt-1" title="Base de cálculo da ruptura: SKUs de Básico e Renovável com status ATIVO, conforme os filtros aplicados.">
-              Base: {formatNumber(rupturaTotal.totalSkus)} SKUs ativos
-            </p>
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <p className="text-xs text-gray-500" title="Base de cálculo da ruptura: SKUs de Básico e Renovável com status ATIVO que já tiveram entrada e venderam nos últimos 12 meses (rede inteira), conforme os filtros aplicados.">
+                Base: {formatNumber(rupturaTotal.totalSkus)} SKUs com venda em 12 meses
+              </p>
+              <button type="button" className="text-xs font-medium text-blue-600 hover:underline" onClick={() => setRupturaItensAberto(true)}>
+                Ver itens
+              </button>
+            </div>
           )}
           color="green"
           valueSize="md"
@@ -1362,10 +1529,10 @@ export default function PcpRelatorioBasePage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Cobertura por linha/categoria/gênero × canal</CardTitle>
+          <CardTitle>Cobertura por linha/categoria/gênero/status/coleção × canal</CardTitle>
           <Select
             value={dimensao}
-            onChange={(e) => setDimensao(e.target.value as 'linha' | 'linhaCompleta' | 'categoria' | 'genero' | 'status')}
+            onChange={(e) => setDimensao(e.target.value as 'linha' | 'linhaCompleta' | 'categoria' | 'genero' | 'status' | 'colecao')}
             options={DIMENSAO_OPTIONS}
             className="w-64"
           />
@@ -1441,15 +1608,65 @@ export default function PcpRelatorioBasePage() {
             )}
             {!isLoading && rodapeComparativo(estoqueAtivos?.skus.comEstoque ?? null, comparativo?.estoqueAtivos?.skus, 'quantidade')}
           </div>
-          <div className="rounded-lg bg-red-50 px-4 py-3">
+          <button
+            type="button"
+            onClick={() => alternarAlertaPreco('preco_custo')}
+            aria-pressed={alertaPreco === 'preco_custo'}
+            title="Algum PDV (original, atual varejo ou atual atacado) menor que o custo. Clique para listar as referências."
+            className={cn(
+              'rounded-lg bg-red-50 px-4 py-3 text-left transition hover:ring-2 hover:ring-red-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400',
+              alertaPreco === 'preco_custo' && 'ring-2 ring-red-500'
+            )}
+          >
             <p className="text-xs font-semibold uppercase tracking-wide text-red-500">Preço abaixo do custo</p>
             <p className="mt-1 text-2xl font-black text-red-700">{isLoading || !data ? '—' : formatNumber(resumoSkuLoja.precoAbaixoCusto)}</p>
-          </div>
-          <div className="rounded-lg bg-amber-50 px-4 py-3">
+            {!isLoading && data && (
+              <p className="mt-1 text-xs text-gray-600">
+                SKUs em {formatNumber(resumoSkuLoja.precoAbaixoCustoRefs)} referências · {alertaPreco === 'preco_custo' ? 'listando na tabela' : 'clique para listar'}
+              </p>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => alternarAlertaPreco('markup_fora')}
+            aria-pressed={alertaPreco === 'markup_fora'}
+            title={`Markup (PDV atual ÷ custo) abaixo de ${formatNumber(MARKUP_MINIMO, 2)}, incluindo preço abaixo do custo. SKU com estoque e sem venda em 6 meses não entra. Clique para listar as referências.`}
+            className={cn(
+              'rounded-lg bg-amber-50 px-4 py-3 text-left transition hover:ring-2 hover:ring-amber-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400',
+              alertaPreco === 'markup_fora' && 'ring-2 ring-amber-500'
+            )}
+          >
             <p className="text-xs font-semibold uppercase tracking-wide text-amber-600">MKUP fora da faixa</p>
             <p className="mt-1 text-2xl font-black text-gray-950">{isLoading || !data ? '—' : formatNumber(resumoSkuLoja.markupFora)}</p>
-          </div>
+            {!isLoading && data && (
+              <p className="mt-1 text-xs text-gray-600">
+                SKUs em {formatNumber(resumoSkuLoja.markupForaRefs)} referências · {alertaPreco === 'markup_fora' ? 'listando na tabela' : 'clique para listar'}
+              </p>
+            )}
+          </button>
         </div>
+
+        {alertaPreco && (
+          <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">
+            <span>
+              Mostrando só as referências com <strong>{alertaPreco === 'preco_custo' ? 'preço abaixo do custo' : 'markup fora da faixa'}</strong>
+              {data ? ` (${formatNumber(data.pagination.totalReferencias)})` : ''}. Os indicadores acima continuam com o recorte inteiro.
+            </span>
+            <button type="button" onClick={() => alternarAlertaPreco(alertaPreco)} className="font-semibold text-[var(--bbtk-purple)] hover:underline">
+              Mostrar todas
+            </button>
+          </div>
+        )}
+
+        {data?.precosPromocionais && (
+          <p className="mb-3 px-1 text-xs text-gray-500">
+            {!data.precosPromocionais.sincronizadoEm
+              ? 'PDV ATUAL mostra o preço de tabela: o preço promocional do TOTVS ainda não foi sincronizado (Configurações PCP).'
+              : !data.precosPromocionais.aplicado
+                ? `PDV ATUAL mostra o preço de tabela: a foto de promoções é de ${formatarDataHora(data.precosPromocionais.sincronizadoEm)} e não vale para esta data de posição.`
+                : `PDV ATUAL usa o preço promocional do TOTVS quando há promoção vigente (${formatNumber(data.precosPromocionais.skusEmPromocao)} SKUs neste recorte; promoções atualizadas em ${formatarDataHora(data.precosPromocionais.sincronizadoEm)}). PDV ORIGINAL é o preço de tabela.`}
+          </p>
+        )}
 
         <div className="overflow-hidden rounded-lg border border-gray-200 bg-white">
         <div
@@ -1575,6 +1792,19 @@ export default function PcpRelatorioBasePage() {
                         >
                           {idx === 0 && !porCor && <span className="mr-2 text-lg leading-none text-gray-500">{expandida ? '⌄' : '›'}</span>}
                           {c.render(row)}
+                          {c.key === 'sku' && !porCor && (
+                            <button type="button" aria-label={`Ver fotos da referência ${row.referenceCode}`}
+                              className="mt-1 inline-flex items-center gap-1 text-xs text-blue-600 hover:underline"
+                              onClick={event => {
+                                event.stopPropagation();
+                                setFotosReferencia({ referencia: row.referenceCode, codigo: row.skus.find(sku => sku.codigo != null && sku.codigo > 0)?.codigo ?? null });
+                              }}>
+                              <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                                <path d="M3 7h4l2-3h6l2 3h4v13H3V7Z" /><circle cx="12" cy="13" r="4" />
+                              </svg>
+                              Fotos
+                            </button>
+                          )}
                         </TableCell>
                       ))}
                       {colunas.map((c) => {
@@ -1695,6 +1925,23 @@ export default function PcpRelatorioBasePage() {
         </div>
         </div>
       </Card>
+
+      {fotosReferencia && <ProdutoImagensModal {...fotosReferencia} onClose={() => setFotosReferencia(null)} />}
+      {data && (
+        <RupturaItensModal
+          isOpen={rupturaItensAberto}
+          onClose={() => setRupturaItensAberto(false)}
+          filtro={{
+            categoria: filtroAplicado.produtoFiltro.categoria,
+            linha: filtroAplicado.produtoFiltro.linha,
+            genero: filtroAplicado.produtoFiltro.genero,
+            status: filtroAplicado.produtoFiltro.status,
+            branches: filtroAplicado.filiaisSelecionadas.length > 0 ? filtroAplicado.filiaisSelecionadas : undefined,
+            search: filtroAplicado.search || undefined,
+            dataPosicao: data.dataPosicao,
+          }}
+        />
+      )}
 
       <Modal isOpen={metaModalAberto} onClose={() => setMetaModalAberto(false)} title="Editar metas da Visão Geral" size="md">
         {meta && (

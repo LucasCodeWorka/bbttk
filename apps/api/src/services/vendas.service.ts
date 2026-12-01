@@ -6,6 +6,8 @@ import * as metasService from './metas.service.js';
 
 const EXCLUDED_BRANCH_LIST = [...EXCLUDED_BRANCH_CODES];
 const EXCLUDED_SELLER_LIST = [...EXCLUDED_SELLER_CODES];
+// Mesma lista sem o GERAL, para o ranking e o cadastro de metas.
+const EXCLUDED_SELLER_LIST_SEM_GERAL = EXCLUDED_SELLER_LIST.filter((c) => c !== GERAL_SELLER_CODE);
 
 // Classificacao de operacao vem do cache local (classificacao_operacoes, sincronizado
 // direto de general/v2/operations na API do TOTVS) em vez de lista de operation_code
@@ -76,6 +78,7 @@ const STORE_BRANCH_FILTER = EXCLUDED_BRANCH_LIST.length > 0
 // Filtro reutilizado nos relatorios POR VENDEDOR (nao usado nos totais por loja) - tira os
 // seller_code que sao bucket generico do TOTVS, ver EXCLUDED_SELLER_CODES.
 const SELLER_FILTER = Prisma.sql`ti.seller_code NOT IN (${Prisma.join(EXCLUDED_SELLER_LIST)})`;
+const SELLER_FILTER_COM_GERAL = Prisma.sql`ti.seller_code NOT IN (${Prisma.join(EXCLUDED_SELLER_LIST_SEM_GERAL)})`;
 
 interface VendasFilial {
   branch_code: number;
@@ -126,6 +129,19 @@ interface Produto {
   nome: string;
   quantidade: number;
   valor: number;
+  // Um product_code da referencia, so pra abrir as fotos (a rota de imagens e por produto).
+  productCode: number | null;
+}
+
+// Lojas fechadas ficam fora das colunas de estoque do Top Produtos (mesma lista do pcp-api,
+// LOJAS_VAREJO_FECHADAS - sem import cruzado entre os apps).
+const FILIAIS_FECHADAS = [10, 16, 18, 19];
+
+export interface EstoqueReferencias {
+  filiais: { branchCode: number; label: string }[];
+  // referencia -> branch_code -> pecas
+  porReferencia: Record<string, Record<number, number>>;
+  capturadoEm: string | null;
 }
 
 // Helpers
@@ -341,6 +357,87 @@ export async function getVendasPeriodo(
       pac: clientes > 0 ? round(pecas / clientes) : 0,
     };
   });
+}
+
+export interface ClientePeriodo {
+  tipo: 'compra' | 'devolucao';
+  codigo: string;
+  nome: string;
+  telefone: string | null;
+  email: string | null;
+  cidade: string | null;
+  uf: string | null;
+  branchCode: number;
+  loja: string;
+  movimentos: number;
+  pecas: number;
+  valor: number;
+  ticketMedio: number | null;
+  primeiroMovimento: string | null;
+  ultimoMovimento: string | null;
+}
+
+// Cliente distinto POR LOJA e TIPO de movimento, antes do split DPA/Atacado.
+// As abas ficam independentes: quem comprou e devolveu participa das duas.
+// Agrega antes de juntar o cadastro, preservando clientes sem dim_cliente e
+// vendas sem itens elegiveis (o LEFT JOIN do indicador tambem as contabiliza).
+export function buildClientesPeriodoSql(
+  startDate: Date, endDate: Date, branchCodes?: number[],
+  produtoFiltro?: ProdutoFiltro, diasExcluidos?: DiasExcluidos
+): Prisma.Sql {
+  return Prisma.sql`
+    WITH clientes_periodo AS (
+      SELECT t.branch_code, t.branch_name, t.customer_code,
+        CASE WHEN ${IS_SALE} THEN 'compra' ELSE 'devolucao' END AS tipo,
+        COUNT(DISTINCT t.transaction_code) AS movimentos,
+        COALESCE(SUM(${PECAS_COM_SINAL}), 0) AS pecas,
+        COALESCE(SUM(${FATURAMENTO_COM_SINAL}), 0) AS valor,
+        to_char(MIN(${DATA_PERIODO}), 'YYYY-MM-DD') AS primeiro_movimento,
+        to_char(MAX(${DATA_PERIODO}), 'YYYY-MM-DD') AS ultimo_movimento
+      FROM transacoes t
+      LEFT JOIN transacao_itens ti ON t.branch_code = ti.branch_code
+        AND t.transaction_code = ti.transaction_code AND ti.seller_code != 1
+      ${OPERACAO_JOIN}
+      WHERE ${buildPeriodoFilter(startDate, endDate, diasExcluidos)}
+        AND t.status = 4 AND t.customer_code IS NOT NULL
+        AND ${SALE_OPERATION_FILTER} AND ${STORE_BRANCH_FILTER}
+        ${buildBranchFilter(branchCodes)} ${buildProdutoFilter(produtoFiltro)}
+      GROUP BY t.branch_code, t.branch_name, t.customer_code, tipo
+    )
+    SELECT c.*, COALESCE(NULLIF(TRIM(d.nome), ''), NULLIF(TRIM(d.nome_fantasia), ''),
+      'Cliente ' || c.customer_code::text) AS nome,
+      d.telefone_principal AS telefone, d.email_principal AS email, d.cidade, d.uf
+    FROM clientes_periodo c
+    LEFT JOIN dim_cliente d ON d.idcliente = c.customer_code
+    ORDER BY c.branch_code, nome, c.customer_code, c.tipo
+  `;
+}
+
+export async function getClientesPeriodo(
+  startDate: Date, endDate: Date, branchCodes?: number[],
+  produtoFiltro?: ProdutoFiltro, diasExcluidos?: DiasExcluidos
+): Promise<ClientePeriodo[]> {
+  const rows = await prisma.$transaction(async tx => {
+    await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+    await tx.$executeRawUnsafe("SELECT set_config('statement_timeout', '30s', true), set_config('lock_timeout', '5s', true)");
+    return tx.$queryRaw<Array<{
+      branch_code: number; branch_name: string | null; customer_code: bigint;
+      nome: string; telefone: string | null; email: string | null;
+      cidade: string | null; uf: string | null; tipo: 'compra' | 'devolucao'; movimentos: bigint;
+      pecas: Decimal; valor: Decimal; primeiro_movimento: string | null; ultimo_movimento: string | null;
+    }>>(buildClientesPeriodoSql(startDate, endDate, branchCodes, produtoFiltro, diasExcluidos));
+  }, { timeout: 35000 });
+  const fabrica = branchCodes?.includes(ATACADO_BRANCH_CODE) && !branchCodes.includes(FABRICA_BRANCH_CODE)
+    ? 'ATACADO' : branchCodes?.includes(FABRICA_BRANCH_CODE) && !branchCodes.includes(ATACADO_BRANCH_CODE)
+      ? 'DPA' : 'DPA / ATACADO';
+  return rows.map(r => ({
+    tipo: r.tipo, codigo: String(r.customer_code), nome: r.nome, telefone: r.telefone, email: r.email,
+    cidade: r.cidade, uf: r.uf, branchCode: r.branch_code,
+    loja: r.branch_code === FABRICA_BRANCH_CODE ? fabrica : FILIAIS[r.branch_code] || r.branch_name || `Filial ${r.branch_code}`,
+    movimentos: Number(r.movimentos), pecas: decimalToNumber(r.pecas), valor: round(decimalToNumber(r.valor)),
+    ticketMedio: Number(r.movimentos) > 0 ? round(decimalToNumber(r.valor) / Number(r.movimentos)) : null,
+    primeiroMovimento: r.primeiro_movimento, ultimoMovimento: r.ultimo_movimento,
+  }));
 }
 
 export interface FaturamentoHistoricoLoja {
@@ -753,6 +850,7 @@ export async function getVendasMensais(
 }
 
 // Vendas por vendedor
+// Com o GERAL habilitado, o ranking e o cadastro de metas recebem seu subtotal por filial.
 export async function getVendasVendedor(
   startDate: Date,
   endDate: Date,
@@ -763,9 +861,6 @@ export async function getVendasVendedor(
 ): Promise<VendasVendedor[]> {
   const branchFilter = buildBranchFilter(branchCodes);
   const produtoFilter = buildProdutoFilter(produtoFiltro);
-  const vendedorFilter = incluirGeralPorFilial
-    ? Prisma.sql`(${SELLER_FILTER} OR ti.seller_code = ${GERAL_SELLER_CODE})`
-    : SELLER_FILTER;
   const filialGeral = incluirGeralPorFilial
     ? Prisma.sql`, CASE WHEN ti.seller_code = ${GERAL_SELLER_CODE} THEN ti.branch_code END`
     : Prisma.empty;
@@ -789,7 +884,7 @@ export async function getVendasVendedor(
     ${OPERACAO_JOIN}
     WHERE ${buildPeriodoFilter(startDate, endDate, diasExcluidos)}
       AND t.status = 4
-      AND ${vendedorFilter}
+      AND ${incluirGeralPorFilial ? SELLER_FILTER_COM_GERAL : SELLER_FILTER}
       AND ti.seller_code IS NOT NULL
       AND ${SALE_OPERATION_FILTER}
       AND ${STORE_BRANCH_FILTER}
@@ -890,7 +985,11 @@ export async function getVendedoresMap(soAtivos = false): Promise<Map<number, st
   });
   const map = new Map<number, string>();
   for (const r of rows) {
-    if (r.seller_name && !EXCLUDED_SELLER_CODES.has(r.seller_code)) map.set(r.seller_code, r.seller_name);
+    // GERAL fica no mapa so pra resolver nome de meta ja salva pra ele (ver
+    // GERAL_SELLER_CODE); /vendedores-lista?ativos=true tira ele da selecao.
+    if (r.seller_name && (!EXCLUDED_SELLER_CODES.has(r.seller_code) || r.seller_code === GERAL_SELLER_CODE)) {
+      map.set(r.seller_code, r.seller_name);
+    }
   }
   return map;
 }
@@ -902,13 +1001,15 @@ export async function getVendedoresMap(soAtivos = false): Promise<Map<number, st
 // loja a so oferecer quem ja vendeu. Pode trazer codigo "tecnico" (ex: canal online da
 // mesma pessoa) que nao deveria virar meta - o usuario remove manualmente na tela
 // ("desconsiderar vendedora" no CadastroMetaModal), nao tentamos adivinhar por nome.
+// O GERAL (50) entra de proposito - e o destino do restante da meta da loja (ver
+// GERAL_SELLER_CODE); o 1 e o 51 continuam fora.
 export async function getVendedoresVinculadosLoja(branchCode: number): Promise<{ seller_code: number; seller_name: string }[]> {
   return prisma.$queryRaw<{ seller_code: number; seller_name: string }[]>`
     SELECT seller_code, seller_name
     FROM dim_vendedor
     WHERE is_inactive IS NOT TRUE
       AND seller_name IS NOT NULL
-      AND seller_code NOT IN (${Prisma.join(EXCLUDED_SELLER_LIST)})
+      AND seller_code NOT IN (${Prisma.join(EXCLUDED_SELLER_LIST_SEM_GERAL)})
       AND EXISTS (
         SELECT 1 FROM jsonb_array_elements(dados_api->'branchInformations') AS bi
         WHERE (bi->>'branchCode')::int = ${branchCode}
@@ -935,12 +1036,14 @@ export async function getTopProdutos(
     nome: string;
     quantidade: Decimal;
     valor: Decimal;
+    product_code: number | null;
   }>>`
     SELECT
       COALESCE(p.reference_code, ti.product_code::text) as referencia,
       COALESCE(p.reference_name, p.product_name, 'Produto ' || ti.product_code) as nome,
       SUM(${PECAS_COM_SINAL}) as quantidade,
-      SUM(${FATURAMENTO_COM_SINAL}) as valor
+      SUM(${FATURAMENTO_COM_SINAL}) as valor,
+      MIN(ti.product_code) as product_code
     FROM transacao_itens ti
     JOIN transacoes t ON t.branch_code = ti.branch_code
       AND t.transaction_code = ti.transaction_code
@@ -964,7 +1067,53 @@ export async function getTopProdutos(
     nome: row.nome,
     quantidade: Math.round(decimalToNumber(row.quantidade)),
     valor: round(decimalToNumber(row.valor)),
+    productCode: row.product_code !== null ? Number(row.product_code) : null,
   }));
+}
+
+// Estoque FISICO de hoje (stock_code 1) por referencia e filial, pro Top Produtos do
+// Comercial (pedido da Gleici/Renata, 24/11/2026). prd_saldo e changelog: o saldo atual de
+// cada SKU/filial e a ultima linha gravada (DISTINCT ON ... captured_at DESC). Mostra todas
+// as filiais abertas, inclusive a Fabrica, independente do filtro de loja do dashboard -
+// o "total empresa" precisa ser a empresa inteira.
+export async function getEstoqueReferencias(referencias: string[]): Promise<EstoqueReferencias> {
+  if (referencias.length === 0) return { filiais: [], porReferencia: {}, capturadoEm: null };
+  const rows = await prisma.$queryRaw<Array<{ referencia: string; branch_code: number; estoque: Decimal; capturado: Date | null }>>`
+    WITH ultimo AS (
+      SELECT DISTINCT ON (s.product_sku, s.branch_code)
+        p.reference_code, s.branch_code, s.stock, s.captured_at
+      FROM prd_saldo s
+      JOIN produtos p ON p.product_sku = s.product_sku
+      WHERE s.stock_code = 1
+        AND p.reference_code IN (${Prisma.join(referencias)})
+        AND s.branch_code NOT IN (${Prisma.join(FILIAIS_FECHADAS)})
+      ORDER BY s.product_sku, s.branch_code, s.captured_at DESC
+    )
+    SELECT reference_code AS referencia, branch_code, SUM(stock) AS estoque, MAX(captured_at) AS capturado
+    FROM ultimo
+    GROUP BY reference_code, branch_code
+  `;
+  const filiaisRows = await prisma.$queryRaw<Array<{ branch_code: number; label: string }>>`
+    SELECT branch_code, COALESCE(NULLIF(TRIM(abrev), ''), description, branch_code::text) AS label
+    FROM branches
+    WHERE branch_code NOT IN (${Prisma.join(FILIAIS_FECHADAS)})
+    ORDER BY branch_code
+  `;
+  const porReferencia: Record<string, Record<number, number>> = {};
+  let capturadoEm: Date | null = null;
+  const comEstoque = new Set<number>();
+  for (const r of rows) {
+    const qtd = Math.round(decimalToNumber(r.estoque));
+    (porReferencia[r.referencia] ||= {})[r.branch_code] = qtd;
+    if (qtd !== 0) comEstoque.add(r.branch_code);
+    if (r.capturado && (!capturadoEm || r.capturado > capturadoEm)) capturadoEm = r.capturado;
+  }
+  // So filiais que existem no cadastro e tem algum saldo nessas referencias (evita coluna
+  // de filial tecnica sempre zerada).
+  const filiais = filiaisRows
+    .filter(f => comEstoque.has(f.branch_code))
+    .map(f => ({ branchCode: f.branch_code, label: f.label }));
+  return { filiais, porReferencia, capturadoEm: capturadoEm ? (capturadoEm as Date).toISOString() : null };
 }
 
 // Devoluções por filial (operações com operationsType='E' e operationMode='3' no TOTVS)
@@ -1215,33 +1364,37 @@ export function getPeriodosCalendario(startDate: Date, endDate: Date): PeriodoMe
   return periodos;
 }
 
-// Meta do PERIODO por filial, nao a meta do mes da data fim. A meta e cadastrada por
-// mes; aqui ela e rateada pelos dias de cada mes que entraram no filtro
-// (meta mensal / dias do mes * dias selecionados) e somada.
-//
-// Antes isso usava so o mes da data fim, o que inflava o atingimento de qualquer
-// periodo multi-mes: 01/01 a 31/03/2026 comparava R$ 2.822.724,18 de venda contra a
-// meta so de marco (R$ 763.033,33) e exibia 369,9% em vez dos 122,1% reais.
-// Mesmo criterio que o PCP ja usa em vendaDia.service.ts calcularMetaPeriodo.
-export async function getMetasPorFilialPeriodo(
+// A meta do período soma o rateio pelos dias selecionados de cada mês.
+// A meta diária planejada usa a meta mensal integral e a faixa da data final do filtro.
+export async function getMetasComparativoPorFilial(
   startDate: Date,
   endDate: Date
-): Promise<Map<number, number>> {
+): Promise<Map<number, { periodo: number; diaPlanejado: number }>> {
   const periodos = getPeriodosCalendario(startDate, endDate);
-  const acumulado = new Map<number, number>();
+  const ultimoPeriodo = periodos.at(-1);
+  const corteDaPrimeiraFaixa = 15;
+  const primeiraFaixa = endDate.getUTCDate() <= corteDaPrimeiraFaixa;
+  const pesoFaixa = primeiraFaixa ? 0.6 : 0.4;
+  const metasPorFilial = new Map<number, { periodo: number; diaPlanejado: number }>();
 
   for (const periodo of periodos) {
     const metasDoMes = await getMetasPorFilial(periodo.ano, periodo.mes);
     const proporcao = periodo.diasSelecionados / periodo.diasNoMes;
+    const diasFaixa = primeiraFaixa ? corteDaPrimeiraFaixa : periodo.diasNoMes - corteDaPrimeiraFaixa;
     for (const [branchCode, valor] of metasDoMes) {
-      acumulado.set(branchCode, (acumulado.get(branchCode) || 0) + valor * proporcao);
+      const meta = metasPorFilial.get(branchCode) ?? { periodo: 0, diaPlanejado: 0 };
+      meta.periodo += valor * proporcao;
+      if (periodo === ultimoPeriodo && valor > 0) {
+        meta.diaPlanejado = round(valor * pesoFaixa / diasFaixa);
+      }
+      metasPorFilial.set(branchCode, meta);
     }
   }
 
-  for (const [branchCode, valor] of acumulado) {
-    acumulado.set(branchCode, round(valor));
+  for (const meta of metasPorFilial.values()) {
+    meta.periodo = round(meta.periodo);
   }
-  return acumulado;
+  return metasPorFilial;
 }
 
 // Mesma regra de rateio, no grao de vendedor (nivel_3 das metas com seller_code).

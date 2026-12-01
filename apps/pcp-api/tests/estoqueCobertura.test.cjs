@@ -40,12 +40,14 @@ for (const [nome, critico, restante, valorCritico, valorRestante, percentual, ve
       }) },
       $queryRaw: async (sql) => {
         const text = Array.isArray(sql) ? sql.join('?') : sql.text;
+        if (text.includes('produto_precos_promocionais')) return [{ existe: false }];
         if (text.includes('AS possui_diario')) return [{ possui_diario: false, hoje: '2026-11-15' }];
         if (text.includes('information_schema.columns')) return [{ possui_marcador: true }];
         if (text.includes('to_char(data_posicao') && text.includes('LIMIT 1')) return [{ data_posicao: '2026-11-10' }];
         if (text.includes('rb.giro_30d')) return snapshot;
         if (text.includes('FROM produto_analitico a')) return snapshot;
         if (text.includes('FROM branches')) return [];
+        if (text.includes('WITH venda AS')) return [];
         throw new Error(`Consulta não prevista no teste: ${text}`);
       },
     };
