@@ -1,7 +1,7 @@
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { prisma } = require('../dist/config/database.js');
-const { getMetasPorVendedorPeriodo } = require('../dist/services/vendas.service.js');
+const { getMetasRankingPeriodo } = require('../dist/services/vendas.service.js');
 
 // Substitui somente a leitura de metas. Nenhuma conexao ou escrita no banco.
 const queryRawOriginal = prisma.$queryRaw;
@@ -11,7 +11,13 @@ prisma.$queryRaw = async () => [
   { branch_code: 2, seller_code: 1304, nivel_3: 100000 },
   { branch_code: 2, seller_code: 1901, nivel_3: 100000 },
   { branch_code: 3, seller_code: 300, nivel_3: 60000 },
+  { branch_code: 2, seller_code: 50, nivel_3: 30000 },
+  { branch_code: 3, seller_code: 50, nivel_3: 10000 },
 ];
+
+async function getMetasPorVendedorPeriodo(...args) {
+  return (await getMetasRankingPeriodo(...args)).porVendedor;
+}
 
 const inicio = new Date('2026-11-01');
 const fim = new Date('2026-11-09');
@@ -51,6 +57,13 @@ test('mes completo preserva as metas mensais e exclui a meta geral da loja', asy
   const metas = await getMetasPorVendedorPeriodo(inicio, new Date('2026-11-30'), [2.3]);
   assert.deepEqual([...metas], [[232, 80000], [1304, 100000], [1901, 100000]]);
   assert.equal([...metas.values()].reduce((total, valor) => total + valor, 0), 280000);
+});
+
+test('GERAL recebe uma meta por filial com o mesmo rateio e filtro do ranking', async () => {
+  const { geralPorFilial } = await getMetasRankingPeriodo(inicio, fim, [2, 2.3, 3]);
+  assert.deepEqual([...geralPorFilial], [[2, 9000], [3, 3000]]);
+  const somenteDpa = await getMetasRankingPeriodo(inicio, fim, [2]);
+  assert.equal(somenteDpa.geralPorFilial.size, 0);
 });
 
 after(async () => {

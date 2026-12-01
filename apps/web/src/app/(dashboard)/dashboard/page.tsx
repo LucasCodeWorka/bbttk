@@ -237,7 +237,9 @@ export default function DashboardPage() {
   }, [comparativo, projecao, sortKey, sortDir]);
 
   const vendedoresRanking = useMemo(() => {
-    let lista = vendedores?.vendedores || [];
+    const linhas = vendedores?.vendedores || [];
+    const gerais = linhas.filter((v) => v.is_geral);
+    let lista = linhas.filter((v) => !v.is_geral);
 
     // Aplicar ordenação se houver
     if (sortKeyVendedores) {
@@ -290,8 +292,8 @@ export default function DashboardPage() {
     }
 
     // Aplicar limite
-    if (limiteRankingVendedores === 'todos') return lista;
-    return lista.slice(0, Number(limiteRankingVendedores));
+    const ranking = limiteRankingVendedores === 'todos' ? lista : lista.slice(0, Number(limiteRankingVendedores));
+    return [...ranking, ...gerais];
   }, [vendedores, limiteRankingVendedores, sortKeyVendedores, sortDirVendedores]);
 
   const totaisVendedoresRanking = useMemo(() => {
@@ -665,7 +667,7 @@ export default function DashboardPage() {
     ];
 
     const dados = vendedoresRanking.map((v, i) => ({
-      posicao: i + 1,
+      posicao: v.is_geral ? '' : i + 1,
       lojas: getLojasVendedor(v).label,
       seller_name: v.seller_name,
       faturamento: valorNumerico(v.faturamento),
@@ -1217,9 +1219,9 @@ export default function DashboardPage() {
                 {vendedoresRanking.map((v, i) => {
                   const lojas = getLojasVendedor(v);
                   return (
-                    <tr key={v.seller_code} className="border-b border-gray-100 hover:bg-gray-50">
+                    <tr key={v.is_geral ? `geral-${v.branch_codes[0]}` : v.seller_code} className="border-b border-gray-100 hover:bg-gray-50">
                       <td className="px-3 py-2">
-                        {i < 3 ? (
+                        {v.is_geral ? '–' : i < 3 ? (
                           <span className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold text-white ${
                             i === 0 ? 'bg-yellow-500' : i === 1 ? 'bg-gray-400' : 'bg-orange-400'
                           }`}>

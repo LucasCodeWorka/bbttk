@@ -594,6 +594,7 @@ export interface VendasDiariasResponse {
 export interface Vendedor {
   seller_code: number;
   seller_name: string;
+  is_geral?: boolean;
   branch_codes: number[];
   branch_names: string[];
   transacoes: number;

@@ -1,6 +1,6 @@
 import { prisma } from '../config/database.js';
 import { Prisma } from '@prisma/client';
-import { FILIAIS, EXCLUDED_BRANCH_CODES, EXCLUDED_SELLER_CODES } from '../config/constants.js';
+import { FILIAIS, EXCLUDED_BRANCH_CODES, EXCLUDED_SELLER_CODES, GERAL_SELLER_CODE } from '../config/constants.js';
 import { Decimal } from '@prisma/client/runtime/library';
 import * as metasService from './metas.service.js';
 
@@ -758,10 +758,17 @@ export async function getVendasVendedor(
   endDate: Date,
   branchCodes?: number[],
   produtoFiltro?: ProdutoFiltro,
-  diasExcluidos?: DiasExcluidos
+  diasExcluidos?: DiasExcluidos,
+  incluirGeralPorFilial = false
 ): Promise<VendasVendedor[]> {
   const branchFilter = buildBranchFilter(branchCodes);
   const produtoFilter = buildProdutoFilter(produtoFiltro);
+  const vendedorFilter = incluirGeralPorFilial
+    ? Prisma.sql`(${SELLER_FILTER} OR ti.seller_code = ${GERAL_SELLER_CODE})`
+    : SELLER_FILTER;
+  const filialGeral = incluirGeralPorFilial
+    ? Prisma.sql`, CASE WHEN ti.seller_code = ${GERAL_SELLER_CODE} THEN ti.branch_code END`
+    : Prisma.empty;
 
   const results = await prisma.$queryRaw<Array<{
     seller_code: number;
@@ -782,13 +789,13 @@ export async function getVendasVendedor(
     ${OPERACAO_JOIN}
     WHERE ${buildPeriodoFilter(startDate, endDate, diasExcluidos)}
       AND t.status = 4
-      AND ${SELLER_FILTER}
+      AND ${vendedorFilter}
       AND ti.seller_code IS NOT NULL
       AND ${SALE_OPERATION_FILTER}
       AND ${STORE_BRANCH_FILTER}
       ${branchFilter}
       ${produtoFilter}
-    GROUP BY ti.seller_code
+    GROUP BY ti.seller_code ${filialGeral}
     ORDER BY faturamento DESC
   `;
 
@@ -1238,13 +1245,14 @@ export async function getMetasPorFilialPeriodo(
 }
 
 // Mesma regra de rateio, no grao de vendedor (nivel_3 das metas com seller_code).
-export async function getMetasPorVendedorPeriodo(
+export async function getMetasRankingPeriodo(
   startDate: Date,
   endDate: Date,
   branchCodes?: number[]
-): Promise<Map<number, number>> {
+) {
   const periodos = getPeriodosCalendario(startDate, endDate);
-  const acumulado = new Map<number, number>();
+  const porVendedor = new Map<number, number>();
+  const geralPorFilial = new Map<number, number>();
 
   for (const periodo of periodos) {
     const metas = await metasService.getMetas(periodo.ano, periodo.mes);
@@ -1258,17 +1266,23 @@ export async function getMetasPorVendedorPeriodo(
         ? ATACADO_BRANCH_CODE
         : meta.branch_code;
       if (branchCodes?.length && !branchCodes.includes(filialMeta)) continue;
+      const isGeral = meta.seller_code === GERAL_SELLER_CODE;
+      const acumulado = isGeral ? geralPorFilial : porVendedor;
+      const chave = isGeral ? meta.branch_code : meta.seller_code;
+      if (isGeral && (chave === 0 || EXCLUDED_BRANCH_CODES.has(chave))) continue;
       acumulado.set(
-        meta.seller_code,
-        (acumulado.get(meta.seller_code) || 0) + meta.nivel_3 * proporcao
+        chave,
+        (acumulado.get(chave) || 0) + meta.nivel_3 * proporcao
       );
     }
   }
 
-  for (const [sellerCode, valor] of acumulado) {
-    acumulado.set(sellerCode, round(valor));
+  for (const acumulado of [porVendedor, geralPorFilial]) {
+    for (const [chave, valor] of acumulado) {
+      acumulado.set(chave, round(valor));
+    }
   }
-  return acumulado;
+  return { porVendedor, geralPorFilial };
 }
 
 // Calcular totais
