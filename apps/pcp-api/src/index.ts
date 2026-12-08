@@ -19,6 +19,7 @@ import vendaDescontoRoutes from './routes/vendaDesconto.routes.js';
 import dashboardEstoqueRoutes from './routes/dashboardEstoque.routes.js';
 import agrupamentoCoresCoberturaRoutes from './routes/agrupamentoCoresCobertura.routes.js';
 import estoqueTransitoRoutes from './routes/estoqueTransito.routes.js';
+import gradeVendaEstoqueRoutes from './routes/gradeVendaEstoque.routes.js';
 
 const app = express();
 const PORT = process.env.PORT || process.env.PCP_API_PORT || 3002;
@@ -60,6 +61,7 @@ const HEAVY_REPORT_PATHS = new Set([
   '/venda-dia/acompanhamento',
   '/venda-desconto',
   '/estoque-transito',
+  '/grade-venda-estoque',
 ]);
 
 let heavyReportRunning = false;
@@ -138,6 +140,7 @@ app.use('/api/pcp', pesosGradesRoutes);
 app.use('/api/pcp', vendaDescontoRoutes);
 app.use('/api/pcp', agrupamentoCoresCoberturaRoutes);
 app.use('/api/pcp', estoqueTransitoRoutes);
+app.use('/api/pcp', gradeVendaEstoqueRoutes);
 
 async function start() {
   try {

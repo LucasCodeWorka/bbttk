@@ -1839,6 +1839,85 @@ export const agrupamentoCoberturaApi = {
   getCobertura: (token: string) => fetchPcpApi<AgrupamentoCoberturaResponse>('/api/pcp/agrupamento-cores/cobertura', { token }),
 };
 
+export type GradeVendaEstoqueClassificacao = 'categoria' | 'linha' | 'genero' | 'status' | 'colecao';
+
+export interface GradeVendaEstoqueSelecao {
+  referencia?: string;
+  classificacao?: { chave: GradeVendaEstoqueClassificacao; valor: string };
+  corGeral?: string;
+  corAgrupada?: string;
+  corFinal?: string;
+}
+
+export interface GradeVendaEstoqueFiltro {
+  inicio: string;
+  fim: string;
+  referencia?: string;
+  referenciaExata?: boolean;
+  classificarPor?: GradeVendaEstoqueClassificacao;
+  nivel?: 'referencias' | 'lojas';
+  loja?: number;
+  corGeral?: string;
+  corAgrupada?: string;
+  corFinal?: string;
+  selecoes?: GradeVendaEstoqueSelecao[];
+  depoisDaReferencia?: string;
+  classificacoes: Partial<Record<GradeVendaEstoqueClassificacao, string[]>>;
+}
+
+export interface GradeVendaEstoqueMedidas {
+  venda: number;
+  estoque: number;
+  emProcesso?: number;
+}
+
+export interface GradeVendaEstoqueNo {
+  chave: string;
+  nome: string;
+  descricao?: string;
+  codigoFoto?: number;
+  total: GradeVendaEstoqueMedidas;
+  grade: Record<string, GradeVendaEstoqueMedidas>;
+  filhos: GradeVendaEstoqueNo[];
+}
+
+export interface GradeVendaEstoqueResponse {
+  tamanhos: string[];
+  producao: { disponivel: boolean; capturedAt: string | null };
+  linhas: GradeVendaEstoqueNo[];
+  proximaReferencia?: string | null;
+}
+
+export interface GradeVendaEstoqueCorGeral {
+  grupoId: number;
+  corAgrupada: string;
+  corGeral: string | null;
+  sugestao: string | null;
+}
+
+export const gradeVendaEstoqueApi = {
+  getGrade: (token: string, filtro: GradeVendaEstoqueFiltro, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ inicio: filtro.inicio, fim: filtro.fim });
+    if (filtro.referencia) params.set('referencia', filtro.referencia);
+    if (filtro.referenciaExata) params.set('referenciaExata', 'true');
+    if (filtro.classificarPor) params.set('classificarPor', filtro.classificarPor);
+    if (filtro.nivel) params.set('nivel', filtro.nivel);
+    if (filtro.loja !== undefined) params.set('loja', String(filtro.loja));
+    if (filtro.corGeral !== undefined) params.set('corGeral', filtro.corGeral);
+    if (filtro.corAgrupada !== undefined) params.set('corAgrupada', filtro.corAgrupada);
+    if (filtro.corFinal !== undefined) params.set('corFinal', filtro.corFinal);
+    if (filtro.depoisDaReferencia) params.set('depoisDaReferencia', filtro.depoisDaReferencia);
+    for (const [chave, valores] of Object.entries(filtro.classificacoes)) {
+      for (const valor of valores) params.append(chave, valor);
+    }
+    return fetchPcpApi<GradeVendaEstoqueResponse>(`/api/pcp/grade-venda-estoque?${params}`, {
+      token, signal, ...(filtro.selecoes?.length && { method: 'POST', body: JSON.stringify({ selecoes: filtro.selecoes }) }),
+    });
+  },
+  getCoresGerais: (token: string, signal?: AbortSignal) =>
+    fetchPcpApi<GradeVendaEstoqueCorGeral[]>('/api/pcp/grade-venda-estoque/cores-gerais', { token, signal }),
+};
+
 // ---- Estoque em Transito (materializado por rebuild-estoque-transito) ----
 
 export type EstoqueTransitoStatus = 'em_transito' | 'parcial' | 'recebido';

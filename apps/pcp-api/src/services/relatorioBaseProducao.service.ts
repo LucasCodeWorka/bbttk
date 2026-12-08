@@ -12,6 +12,60 @@ export interface ProducaoRelatorioDados {
   rows: Array<{ product_code: number; quantidade: Prisma.Decimal }>;
 }
 
+export async function getProducaoAtual(): Promise<ProducaoRelatorioDados> {
+  const [schema] = await prisma.$queryRaw<Array<{ possui_diario: boolean }>>`
+    SELECT to_regclass('ops_em_producao_capturas') IS NOT NULL
+       AND to_regclass('ops_em_producao_diario') IS NOT NULL AS possui_diario
+  `;
+  const diario = schema.possui_diario
+    ? Prisma.sql`SELECT data_posicao, captured_at, 'diario'::text AS fonte
+        FROM ops_em_producao_capturas ORDER BY captured_at DESC LIMIT 1`
+    : Prisma.sql`SELECT NULL::date AS data_posicao, NULL::timestamptz AS captured_at, NULL::text AS fonte WHERE FALSE`;
+  const itensDiario = schema.possui_diario
+    ? Prisma.sql`UNION ALL
+      SELECT d.product_code, d.quantidade_pendente
+      FROM captura c JOIN ops_em_producao_diario d USING (data_posicao)
+      WHERE c.fonte = 'diario'`
+    : Prisma.empty;
+  const dados = await prisma.$queryRaw<Array<{
+    captured_at: Date;
+    fonte: 'diario' | 'atual';
+    product_code: number | null;
+    quantidade: Prisma.Decimal | null;
+  }>>`
+    WITH diario AS (${diario}),
+    captura AS (
+      SELECT * FROM (
+        SELECT * FROM diario
+        UNION ALL
+        SELECT NULL::date, MAX(synced_at) AT TIME ZONE 'UTC', 'atual'
+        FROM ops_em_producao
+      ) fontes
+      WHERE captured_at IS NOT NULL
+      ORDER BY captured_at DESC, fonte DESC
+      LIMIT 1
+    )
+    SELECT c.captured_at, c.fonte, i.product_code, i.quantidade
+    FROM captura c
+    LEFT JOIN (
+      SELECT o.product_code, SUM(o.quantidade_pendente) AS quantidade
+      FROM ops_em_producao o CROSS JOIN captura
+      WHERE captura.fonte = 'atual' AND o.quantidade_pendente > 0
+      GROUP BY o.product_code
+      ${itensDiario}
+    ) i ON TRUE
+  `;
+  const captura = dados[0];
+  return {
+    info: captura
+      ? { disponivel: true, capturedAt: captura.captured_at.toISOString(), fonte: captura.fonte }
+      : { disponivel: false, capturedAt: null, fonte: 'indisponivel' },
+    rows: dados.flatMap(d => d.product_code !== null && d.quantidade !== null
+      ? [{ product_code: d.product_code, quantidade: d.quantidade }]
+      : []),
+  };
+}
+
 // A data selecionada nunca consulta o ultimo dia anterior nem o saldo de hoje
 // como se fosse historico. Captura vazia (cabecalho presente) e zero conhecido.
 export async function getProducaoRelatorio(dataPosicao: string): Promise<ProducaoRelatorioDados> {

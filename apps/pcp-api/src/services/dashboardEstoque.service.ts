@@ -251,13 +251,17 @@ interface PrecoVendaConfig {
 // cadastrados no Agrupamento de Cores sao de TOM ("azul claro", "amarelo escuro") e
 // muitas cores nem estao agrupadas ("AZUL 2103"), entao a familia e: nome do grupo (ou
 // da cor, se nao agrupada), sem numeros e sem as palavras de tom.
-export const FAMILIA_COR_SQL = Prisma.sql`
+export function familiaCorSql(cor: Prisma.Sql): Prisma.Sql {
+  return Prisma.sql`
   NULLIF(TRIM(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(
-    UPPER(COALESCE(NULLIF(TRIM(ag.nome), ''), NULLIF(TRIM(a.color_name), ''), '')),
+    UPPER(COALESCE(${cor}, '')),
     '[0-9]+', ' ', 'g'),
     '\\m(CLAR[OA]|M[EÉ]DI[OA]|ESCUR[OA])\\M', ' ', 'g'),
     '\\s+', ' ', 'g')), '')
 `;
+}
+
+export const FAMILIA_COR_SQL = familiaCorSql(Prisma.sql`COALESCE(NULLIF(TRIM(ag.nome), ''), NULLIF(TRIM(a.color_name), ''))`);
 
 // Mesma regra dos cards da Visao Geral (montarIndicadoresEstoqueAtivos): SKU conta como
 // "com estoque" pelo saldo LIQUIDO somado em todos os locais (+5 numa loja e -5 noutra
