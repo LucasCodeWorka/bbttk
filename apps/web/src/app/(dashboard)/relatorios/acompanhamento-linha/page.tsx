@@ -175,7 +175,14 @@ export default function AcompanhamentoLinhaPage() {
 
   const sortedLinhas = useMemo(() => {
     if (!data) return [];
-    return [...data.linhas].sort((a, b) => {
+    // Linha sem nenhum movimento (venda, estoque, trânsito, produção) e sem meta e so
+    // cadastro antigo (ex.: Protecao, Moda Praia, Casual em Linha): fica oculta.
+    // Os totais vem do servidor e nao mudam, porque essas linhas valem zero.
+    const linhasComMovimento = data.linhas.filter((l) => l.metaPeriodo !== null || [
+      l.vendaValorAtual, l.vendaValorAnoAnterior, l.vendaPecasAtual, l.vendaPecasAnoAnterior,
+      l.estoqueFisico, l.pecasEmTransito, l.pecasEmProducao,
+    ].some((v) => Number(v) !== 0));
+    return [...linhasComMovimento].sort((a, b) => {
       const va = a[sortKey];
       const vb = b[sortKey];
       const cmp = typeof va === 'string' && typeof vb === 'string' ? va.localeCompare(vb) : Number(va ?? -1) - Number(vb ?? -1);
@@ -261,7 +268,6 @@ export default function AcompanhamentoLinhaPage() {
         { key: 'participacaoPercent', header: 'PART %', width: 10, type: 'number' },
         { key: 'coberturaMesesAtual', header: 'COB MESES', width: 11, type: 'number' },
         { key: 'coberturaMesesEstoqueTransito', header: 'COB MESES C/ TRÂNSITO', width: 20, type: 'number' },
-        { key: 'coberturaMesesAnoAnterior', header: 'COB MESES A.A.', width: 15, type: 'number' },
         { key: 'estoqueFisico', header: 'ESTOQUE FISICO', width: 13, type: 'number' },
         { key: 'pecasEmTransito', header: 'PEÇAS EM TRÂNSITO', width: 17, type: 'number' },
         { key: 'estoqueMaisTransito', header: 'ESTOQUE + TRÂNSITO', width: 18, type: 'number' },
@@ -287,7 +293,6 @@ export default function AcompanhamentoLinhaPage() {
           atingimentoMetaPercent: data.totais.atingimentoMetaPercent ?? '',
           coberturaMesesAtual: data.totais.coberturaMesesAtual ?? '',
           coberturaMesesEstoqueTransito: data.totais.coberturaMesesEstoqueTransito ?? '',
-          coberturaMesesAnoAnterior: data.totais.coberturaMesesAnoAnterior ?? '',
           estoqueFisico: data.totais.estoqueFisico,
           pecasEmTransito: data.totais.pecasEmTransito,
           estoqueMaisTransito: data.totais.estoqueMaisTransito,
@@ -365,8 +370,8 @@ export default function AcompanhamentoLinhaPage() {
       </div>
 
       {data && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-8 gap-4">
-          <KPICard title="Venda Atual" value={formatMoney(data.kpis.vendaValorTotal)} color="green" isLoading={isLoading} />
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-4">
+          <KPICard title="Venda Atual" value={formatMoney(data.kpis.vendaValorTotal)} color="green" valueSize="xs" isLoading={isLoading} />
           {/* Meta do periodo = meta mensal de LOJA (Comercial, nivel_3) / dias do mes *
               dias selecionados, e a meta diaria e esse valor dividido pelos dias do
               periodo (formula pedida na devolutiva). Vem da meta que o usuario ja
@@ -381,9 +386,10 @@ export default function AcompanhamentoLinhaPage() {
             subtitle={
               data.kpis.metaPeriodoTotal === null
                 ? `sem meta de loja cadastrada no Comercial em ${rotuloPeriodoMeta}`
-                : `meta de loja (Comercial) ÷ dias do mês × ${data.diasPeriodo} ${data.diasPeriodo === 1 ? 'dia' : 'dias'}`
+                : `meta de loja ÷ dias do mês × ${data.diasPeriodo} ${data.diasPeriodo === 1 ? 'dia' : 'dias'}`
             }
             color="purple"
+            valueSize="xs"
             isLoading={isLoading}
           />
           <KPICard
@@ -392,22 +398,24 @@ export default function AcompanhamentoLinhaPage() {
             subtitle={
               data.kpis.metaDiaria === null
                 ? `cadastre a meta de loja de ${rotuloPeriodoMeta} no módulo Comercial`
-                : `meta do período ÷ ${data.diasPeriodo} ${data.diasPeriodo === 1 ? 'dia' : 'dias'} do período`
+                : `meta do período ÷ ${data.diasPeriodo} ${data.diasPeriodo === 1 ? 'dia' : 'dias'}`
             }
             color="purple"
+            valueSize="xs"
             isLoading={isLoading}
           />
-          <KPICard title="Venda Ano Anterior" value={formatMoney(data.kpis.vendaValorAnoAnteriorTotal)} color="blue" isLoading={isLoading} />
-          <KPICard title="Evolução vs A.A." value={formatPercentDelta(data.kpis.evolucaoValorPercent)} color="purple" isLoading={isLoading} />
-          <KPICard title="Estoque Total" value={formatNumber(data.kpis.estoqueFisicoTotal)} color="yellow" isLoading={isLoading} />
+          <KPICard title="Venda Ano Anterior" value={formatMoney(data.kpis.vendaValorAnoAnteriorTotal)} color="blue" valueSize="xs" isLoading={isLoading} />
+          <KPICard title="Evolução vs A.A." value={formatPercentDelta(data.kpis.evolucaoValorPercent)} color="purple" valueSize="xs" isLoading={isLoading} />
+          <KPICard title="Estoque Total" value={formatNumber(data.kpis.estoqueFisicoTotal)} color="yellow" valueSize="xs" isLoading={isLoading} />
           <KPICard
             title="Em Trânsito"
             value={formatNumber(data.kpis.pecasEmTransitoTotal)}
             subtitle={`Estoque + trânsito: ${formatNumber(data.kpis.estoqueMaisTransitoTotal)}`}
             color="purple"
+            valueSize="xs"
             isLoading={isLoading}
           />
-          <KPICard title="Peças em Produção" value={formatNumber(data.kpis.pecasEmProducaoTotal)} color="red" isLoading={isLoading} />
+          <KPICard title="Peças em Produção" value={formatNumber(data.kpis.pecasEmProducaoTotal)} color="red" valueSize="xs" isLoading={isLoading} />
         </div>
       )}
 
@@ -441,7 +449,7 @@ export default function AcompanhamentoLinhaPage() {
           <div style={{ width: scrollWidth || '100%', height: 1 }} />
         </div>
 
-        <Table ref={tabelaScrollRef} className="scrollbar-x-hidden max-h-[520px] overflow-auto" tableClassName="text-sm min-w-[1650px]">
+        <Table ref={tabelaScrollRef} className="scrollbar-x-hidden overflow-x-auto" tableClassName="text-sm min-w-[1380px] [&_td]:!px-2 [&_th]:!px-2">
             <TableHead className="sticky top-0 z-10">
               <TableRow>
                 <ThSortPcp label={TIPO_CLASSIFICACAO_DIARIO_OPTIONS.find((o) => o.value === tipoClassificacao)?.label.toUpperCase() || ''} sortKeyName="classificacao" sortKey={sortKey} sortDir={sortDir} onSort={(k) => handleSort(k as SortKeyDiario)} align="left" />
@@ -456,21 +464,20 @@ export default function AcompanhamentoLinhaPage() {
                 <ThSortPcp label="PART %" sortKeyName="participacaoPercent" sortKey={sortKey} sortDir={sortDir} onSort={(k) => handleSort(k as SortKeyDiario)} align="right" title="Participação no total vendido no filtro atual" />
                 <ThSortPcp label="COB MESES" sortKeyName="coberturaMesesAtual" sortKey={sortKey} sortDir={sortDir} onSort={(k) => handleSort(k as SortKeyDiario)} align="right" title="Cobertura atual em meses = estoque total / venda média mensal" />
                 <ThSortPcp label="COB C/ TRÂNSITO" sortKeyName="coberturaMesesEstoqueTransito" sortKey={sortKey} sortDir={sortDir} onSort={(k) => handleSort(k as SortKeyDiario)} align="right" title="Cobertura em meses contando também o que está a caminho = (estoque + trânsito) / venda média mensal. Sempre maior ou igual à COB MESES." />
-                <ThSortPcp label="COB MESES A.A." sortKeyName="coberturaMesesAnoAnterior" sortKey={sortKey} sortDir={sortDir} onSort={(k) => handleSort(k as SortKeyDiario)} align="right" title="Cobertura em meses no mesmo período do ano anterior, com o estoque e a venda de então" />
                 <ThSortPcp label="ESTOQUE" sortKeyName="estoqueFisico" sortKey={sortKey} sortDir={sortDir} onSort={(k) => handleSort(k as SortKeyDiario)} align="right" title="Saldo líquido de todos os tipos de estoque das empresas selecionadas" />
-                <ThSortPcp label="EM TRÂNSITO" sortKeyName="pecasEmTransito" sortKey={sortKey} sortDir={sortDir} onSort={(k) => handleSort(k as SortKeyDiario)} align="right" title="Peças transferidas do DPA que ainda não chegaram ao destino. Não constam no estoque de nenhuma loja, por isso são contadas à parte. Fonte: vínculo documento-a-documento do TOTVS (relatório Estoque em Trânsito)." />
+                <ThSortPcp label="EM TRÂNSITO" sortKeyName="pecasEmTransito" sortKey={sortKey} sortDir={sortDir} onSort={(k) => handleSort(k as SortKeyDiario)} align="right" title="Peças em trânsito: nota de transferência emitida, mas ainda sem chegar ao destino. Não constam no estoque de nenhuma loja, por isso são contadas à parte." />
                 <ThSortPcp label="ESTOQUE + TRÂNSITO" sortKeyName="estoqueMaisTransito" sortKey={sortKey} sortDir={sortDir} onSort={(k) => handleSort(k as SortKeyDiario)} align="right" title="Soma do estoque total com as peças a caminho" />
-                <ThSortPcp label="EM PRODUÇÃO" sortKeyName="pecasEmProducao" sortKey={sortKey} sortDir={sortDir} onSort={(k) => handleSort(k as SortKeyDiario)} align="right" title="Peças em Ordem de Produção aberta (rede toda)" />
+                <ThSortPcp label="EM PRODUÇÃO" sortKeyName="pecasEmProducao" sortKey={sortKey} sortDir={sortDir} onSort={(k) => handleSort(k as SortKeyDiario)} align="right" title="Peças em produção: peças em processo produtivo (ordem de produção aberta, rede toda)" />
               </TableRow>
             </TableHead>
             <TableBody>
               {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={17} align="center" className="py-8"><div className="animate-pulse text-gray-400">Carregando...</div></TableCell>
+                  <TableCell colSpan={16} align="center" className="py-8"><div className="animate-pulse text-gray-400">Carregando...</div></TableCell>
                 </TableRow>
               ) : sortedLinhas.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={17} align="center" className="py-8 text-gray-500">Nenhum dado encontrado para os filtros selecionados</TableCell>
+                  <TableCell colSpan={16} align="center" className="py-8 text-gray-500">Nenhum dado encontrado para os filtros selecionados</TableCell>
                 </TableRow>
               ) : data ? (
                 <>
@@ -494,7 +501,6 @@ export default function AcompanhamentoLinhaPage() {
                     <TableCell align="right">{linha.participacaoPercent.toFixed(1)}%</TableCell>
                     <TableCell align="right">{linha.coberturaMesesAtual !== null ? linha.coberturaMesesAtual.toFixed(1) : '-'}</TableCell>
                     <TableCell align="right">{linha.coberturaMesesEstoqueTransito !== null ? linha.coberturaMesesEstoqueTransito.toFixed(1) : '-'}</TableCell>
-                    <TableCell align="right">{linha.coberturaMesesAnoAnterior !== null ? linha.coberturaMesesAnoAnterior.toFixed(1) : '-'}</TableCell>
                     <TableCell align="right">{formatNumber(linha.estoqueFisico)}</TableCell>
                     <TableCell align="right" className={linha.pecasEmTransito > 0 ? 'text-[var(--bbtk-purple)]' : 'text-gray-400'}>
                       {formatNumber(linha.pecasEmTransito)}
@@ -516,7 +522,6 @@ export default function AcompanhamentoLinhaPage() {
                     <TableCell align="right">{data.totais.participacaoPercent.toFixed(1)}%</TableCell>
                     <TableCell align="right">{data.totais.coberturaMesesAtual !== null ? data.totais.coberturaMesesAtual.toFixed(1) : '-'}</TableCell>
                     <TableCell align="right">{data.totais.coberturaMesesEstoqueTransito !== null ? data.totais.coberturaMesesEstoqueTransito.toFixed(1) : '-'}</TableCell>
-                    <TableCell align="right">{data.totais.coberturaMesesAnoAnterior !== null ? data.totais.coberturaMesesAnoAnterior.toFixed(1) : '-'}</TableCell>
                     <TableCell align="right">{formatNumber(data.totais.estoqueFisico)}</TableCell>
                     <TableCell align="right">{formatNumber(data.totais.pecasEmTransito)}</TableCell>
                     <TableCell align="right">{formatNumber(data.totais.estoqueMaisTransito)}</TableCell>

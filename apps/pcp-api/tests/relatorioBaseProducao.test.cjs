@@ -64,6 +64,19 @@ test('compatibilidade da carga atual exige dia da carga e corta criacao posterio
   assert.equal(Number(r.rows[0].quantidade), 1852);
 });
 
+test('posicao de ontem (padrao da tela) usa a captura da noite seguinte; D-2 continua indisponivel', async t => {
+  banco(t, sql => {
+    if (sql.includes('AS possui_diario')) return [{ possui_diario: false, hoje: '2026-11-15', ontem: '2026-11-14' }];
+    assert.match(sql, /BETWEEN/);
+    return [{ captured_at: new Date('2026-11-15T21:30:00Z'), product_code: 123, quantidade: new Decimal(1852) }];
+  });
+  const r = await getProducaoRelatorio('2026-11-14');
+  assert.equal(r.info.disponivel, true);
+  assert.equal(r.info.fonte, 'atual');
+  assert.equal(Number(r.rows[0].quantidade), 1852);
+  assert.equal((await getProducaoRelatorio('2026-11-13')).info.disponivel, false);
+});
+
 test('produto com placeholder recebe pendencia uma unica vez no SKU real', () => {
   const r = skusCanonicosProducao([
     { product_code: 123, product_sku: 'PRODUCT_CODE:123' },
