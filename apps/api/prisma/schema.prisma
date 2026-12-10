@@ -286,9 +286,18 @@ model AgrupamentoGrupo {
   updatedAt   DateTime            @updatedAt @map("updated_at")
   createdBy   User?               @relation(fields: [createdById], references: [id], onDelete: NoAction, onUpdate: NoAction)
   membros     AgrupamentoMembro[]
+  corGeral    PcpCorGeralDePara?
 
   @@unique([tipo, nome])
   @@map("agrupamento_grupos")
+}
+
+model PcpCorGeralDePara {
+  grupoId Int              @id @map("grupo_id")
+  corGeral String          @map("cor_geral") @db.VarChar(100)
+  grupo    AgrupamentoGrupo @relation(fields: [grupoId], references: [id], onDelete: Cascade)
+
+  @@map("pcp_cor_geral_de_para")
 }
 
 model AgrupamentoMembro {

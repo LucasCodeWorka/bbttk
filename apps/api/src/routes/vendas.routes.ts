@@ -4,7 +4,7 @@ import { ProdutoFiltro } from '../services/vendas.service.js';
 import * as produtosService from '../services/produtos.service.js';
 import { syncClassificacaoOperacoes, garantirClassificacaoAtualizada } from '../services/totvs.service.js';
 import { authMiddleware, adminOnly } from '../middleware/auth.middleware.js';
-import { GERAL_SELLER_CODE } from '../config/constants.js';
+import { FILIAIS, GERAL_SELLER_CODE } from '../config/constants.js';
 
 const router = Router();
 
@@ -321,16 +321,34 @@ router.get('/vendedores/:branchCode?', async (req: Request, res: Response) => {
     const diasExcluidos = resolveDiasExcluidos(req);
     const { startDate, endDate } = resolvePeriodo(req);
 
-    const vendedores = await vendasService.getVendasVendedor(startDate, endDate, branchCodes, produtoFiltro, diasExcluidos);
+    const vendedores = await vendasService.getVendasVendedor(
+      startDate, endDate, branchCodes, produtoFiltro, diasExcluidos, true
+    );
 
     const nomes = await vendasService.getVendedoresMap();
     // Meta do PERIODO, rateada pelos dias de cada mes que entraram no filtro - nao a
-    // meta do mes da data fim. Ver getMetasPorVendedorPeriodo.
-    const metaPorVendedor = await vendasService.getMetasPorVendedorPeriodo(
+    // meta do mes da data fim. Ver getMetasRankingPeriodo.
+    const { porVendedor, geralPorFilial } = await vendasService.getMetasRankingPeriodo(
       startDate,
       endDate,
       branchCodes
     );
+    const filiaisComVendasDoGeral = new Set(
+      vendedores.filter((v) => v.seller_code === GERAL_SELLER_CODE).map((v) => v.branch_codes[0])
+    );
+    for (const [filial, meta] of geralPorFilial) {
+      if (meta <= 0 || filiaisComVendasDoGeral.has(filial)) continue;
+      vendedores.push({
+        seller_code: GERAL_SELLER_CODE,
+        branch_codes: [filial],
+        branch_names: [FILIAIS[filial] || `Filial ${filial}`],
+        transacoes: 0,
+        pecas: 0,
+        faturamento: 0,
+        pa: 0,
+        tm: 0,
+      });
+    }
 
     // A projecao extrapola o ritmo do periodo ate o fim do mes, entao so vale quando o
     // filtro cobre UM mes que ainda esta correndo. Num periodo de varios meses a conta
@@ -354,14 +372,16 @@ router.get('/vendedores/:branchCode?', async (req: Request, res: Response) => {
 
     // Adicionar nomes e indicadores de meta/projecao.
     const vendedoresComNomes = vendedores.map(v => {
-      const meta = metaPorVendedor.get(v.seller_code) || 0;
+      const isGeral = v.seller_code === GERAL_SELLER_CODE;
+      const meta = (isGeral ? geralPorFilial.get(v.branch_codes[0]) : porVendedor.get(v.seller_code)) ?? 0;
       const projecao = projetavel
         ? Math.round(((v.faturamento / diasDecorridos) * ultimoDiaMes) * 100) / 100
         : null;
 
       return {
         ...v,
-        seller_name: nomes.get(v.seller_code) || `Vendedor ${v.seller_code}`,
+        is_geral: isGeral,
+        seller_name: isGeral ? 'GERAL' : (nomes.get(v.seller_code) || `Vendedor ${v.seller_code}`),
         meta,
         debito_meta: Math.max(0, meta - v.faturamento),
         pct_meta: meta > 0 ? Math.round((v.faturamento / meta) * 1000) / 10 : 0,

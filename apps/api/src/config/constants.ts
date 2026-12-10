@@ -24,16 +24,11 @@ export const EXCLUDED_BRANCH_CODES = new Set<number>([]);
 
 // seller_code que não representam uma vendedora de verdade - buckets genéricos do TOTVS
 // pra venda sem vendedor especifico atribuido (1 = sem cadastro, "not_found" na API; 50 =
-// "GERAL"; 51 = "GERAL ONLINE", ja inativo). Excluidos de qualquer relatorio por
-// vendedor (nao afeta faturamento de loja - só a atribuição por pessoa) pra não aparecer
-// como candidato a meta/comissão nem poluir ranking de vendedores.
-export const EXCLUDED_SELLER_CODES = new Set<number>([1, 50, 51]);
-
-// Excecao do GERAL (50) so no CADASTRO de metas (pedido de 18/11/2026): ele aparece em
-// toda loja como destino do restante da meta - quando a loja nao consegue dividir tudo
-// entre as vendedoras (falta, folga, afastamento), a sobra fica com o GERAL. Continua
-// fora de ranking/comissao/lista de vendedores (EXCLUDED_SELLER_CODES acima).
+// "GERAL"; 51 = "GERAL ONLINE", ja inativo). Excluidos das apuracoes individuais.
+// No cadastro de metas, o GERAL recebe a sobra da meta da loja.
+// No dashboard, aparece por filial abaixo das posicoes individuais.
 export const GERAL_SELLER_CODE = 50;
+export const EXCLUDED_SELLER_CODES = new Set<number>([1, GERAL_SELLER_CODE, 51]);
 
 // branch_code sintetico (nao existe na tabela `branches` do TOTVS) usado so na tabela
 // `metas` pra representar vendedoras "volante" - sem loja fixa, meta calculada sobre o

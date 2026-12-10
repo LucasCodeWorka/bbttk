@@ -23,7 +23,7 @@ import { ProdutoImagensModal } from '@/components/pcp/ProdutoImagensModal';
 
 type LinhaComparativo = FilialComparativo & { proj?: ProjecaoFilial; bateMeta: boolean | null; debitoMeta: number | null; isTotal?: boolean };
 
-const AREA_GRAFICO_HORIZONTAL = 'h-[500px] overflow-y-auto';
+const AREA_GRAFICO_HORIZONTAL = 'h-[500px] overflow-y-auto pr-4';
 
 interface FiltroClientesDashboard {
   inicio: string;
@@ -314,7 +314,9 @@ export default function DashboardPage() {
   }, [comparativo, projecao, sortKey, sortDir]);
 
   const vendedoresRanking = useMemo(() => {
-    let lista = vendedores?.vendedores || [];
+    const linhas = vendedores?.vendedores || [];
+    const gerais = linhas.filter((v) => v.is_geral);
+    let lista = linhas.filter((v) => !v.is_geral);
 
     // Aplicar ordenação se houver
     if (sortKeyVendedores) {
@@ -367,8 +369,8 @@ export default function DashboardPage() {
     }
 
     // Aplicar limite
-    if (limiteRankingVendedores === 'todos') return lista;
-    return lista.slice(0, Number(limiteRankingVendedores));
+    const ranking = limiteRankingVendedores === 'todos' ? lista : lista.slice(0, Number(limiteRankingVendedores));
+    return [...ranking, ...gerais];
   }, [vendedores, limiteRankingVendedores, sortKeyVendedores, sortDirVendedores]);
 
   const totaisVendedoresRanking = useMemo(() => {
@@ -759,7 +761,7 @@ export default function DashboardPage() {
     ];
 
     const dados = vendedoresRanking.map((v, i) => ({
-      posicao: i + 1,
+      posicao: v.is_geral ? '' : i + 1,
       lojas: getLojasVendedor(v).label,
       seller_name: v.seller_name,
       faturamento: valorNumerico(v.faturamento),
@@ -1339,8 +1341,8 @@ export default function DashboardPage() {
             <div className={AREA_GRAFICO_HORIZONTAL} role="region" aria-label="Gráfico de faturamento por vendedor" tabIndex={0}>
               <BarChart
                 data={vendedoresRanking.map((vendedor) => ({
-                  id: vendedor.seller_code,
-                  name: vendedor.seller_name,
+                  id: vendedor.is_geral ? `geral-${vendedor.branch_codes[0]}` : vendedor.seller_code,
+                  name: vendedor.is_geral ? `GERAL · ${getLojasVendedor(vendedor).label}` : vendedor.seller_name,
                   value: vendedor.faturamento,
                 }))}
                 horizontal
@@ -1383,9 +1385,9 @@ export default function DashboardPage() {
                 {vendedoresRanking.map((v, i) => {
                   const lojas = getLojasVendedor(v);
                   return (
-                    <tr key={v.seller_code} className="border-b border-gray-100 hover:bg-gray-50">
+                    <tr key={v.is_geral ? `geral-${v.branch_codes[0]}` : v.seller_code} className="border-b border-gray-100 hover:bg-gray-50">
                       <td className="px-3 py-2">
-                        {i < 3 ? (
+                        {v.is_geral ? '–' : i < 3 ? (
                           <span className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold text-white ${
                             i === 0 ? 'bg-yellow-500' : i === 1 ? 'bg-gray-400' : 'bg-orange-400'
                           }`}>

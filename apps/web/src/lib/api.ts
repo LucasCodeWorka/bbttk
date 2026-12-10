@@ -4,6 +4,13 @@ interface FetchOptions extends RequestInit {
   token?: string;
 }
 
+export const gradeVendaEstoqueConfigApi = {
+  salvarCorGeral: (token: string, grupoId: number, corGeral: string) =>
+    fetchApi<{ grupoId: number; corGeral: string | null }>(`/api/pcp/grade-venda-estoque/cores-gerais/${grupoId}`, {
+      method: 'PUT', token, body: JSON.stringify({ corGeral }),
+    }),
+};
+
 async function fetchApi<T>(endpoint: string, options: FetchOptions = {}): Promise<T> {
   const { token, ...fetchOptions } = options;
 
@@ -638,6 +645,7 @@ export interface VendasDiariasResponse {
 export interface Vendedor {
   seller_code: number;
   seller_name: string;
+  is_geral?: boolean;
   branch_codes: number[];
   branch_names: string[];
   transacoes: number;

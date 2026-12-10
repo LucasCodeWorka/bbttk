@@ -851,9 +851,9 @@ contrário**.
   bloqueava salvar. Corrigido: com gerente em modo "restante", só é erro se a soma
   **ultrapassar** a meta (sobra é esperada, vira a meta da gerente).
 - **Vendedor GERAL recebe o restante (18/11/2026)**: o `seller_code` 50 ("GERAL",
-  vinculado a todas as filiais no TOTVS) voltou ao cadastro de metas — só lá
-  (`GERAL_SELLER_CODE` em `constants.ts`; continua em `EXCLUDED_SELLER_CODES` pra
-  ranking, comissão e lista de candidatas). Aparece por último em toda loja, fica fora da
+  vinculado a todas as filiais no TOTVS) voltou ao cadastro de metas.
+  O Dashboard Comercial mostra o GERAL por filial abaixo do ranking individual.
+  Continua fora da comissão e da lista de candidatas. Aparece por último em toda loja no cadastro, fica fora da
   divisão automática e sua meta é calculada: meta da loja − soma das vendedoras (quando a
   loja reduz a meta de quem falta/folga, a sobra vai pra ele). Se a gerente estiver em
   "assume o restante", a sobra continua com ela e o GERAL fica com 0. GERAL com 0 não é
